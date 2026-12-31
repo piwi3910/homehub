@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env*
+!.env.example
+# Anything recorded from a real home stays on this machine.
+data/
+*.log
+.DS_Store
+.procoder/
