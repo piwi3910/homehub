@@ -1,0 +1,26 @@
+{
+  "name": "homehub",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "hub",
+    "app"
+  ],
+  "scripts": {
+    "nats": "nats-server -js -a 127.0.0.1 -p 4222 -sd data/nats",
+    "hub": "npm start -w hub",
+    "app": "npm run dev -w app",
+    "build": "npm run build -w app",
+    "check": "prettier --check . && biome lint . && npm run typecheck -ws",
+    "test": "npm test -ws",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}
