@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Adapter } from './adapters/adapter.ts';
 import type { Bus } from './bus.ts';
-import { beforeOf, holds, judge, pointKey, possible } from './guard.ts';
+import { endsByItself, beforeOf, holds, judge, pointKey, possible } from './guard.ts';
 import { type DeviceRecord, House, type HouseEvent } from './house.ts';
 import { type Decision, describe, type Think, toChange } from './mind.ts';
 import type { Activity, AdapterMessage, Change, Device, MindStatus, Point, ServerMessage } from './types.ts';
@@ -71,6 +71,8 @@ export async function startHub({
   let paused = false;
   let problem: string | null = null;
   let say: string | null = null;
+  /** What a person asked while the AI was busy. It goes next. */
+  let question: string | null = null;
   let lastThought = 0;
   let thoughtTimer: NodeJS.Timeout | null = null;
   let againTimer: NodeJS.Timeout | null = null;
@@ -165,7 +167,12 @@ export async function startHub({
     }
     if (earlier) record({ ...earlier, status: 'ended' });
     const until = new Date(Date.now() + Math.min(Math.max(minutes, 15), 480) * MINUTE).toISOString();
-    const done = record({ ...entry, action, status: 'done', until });
+    const done = record({
+      ...entry,
+      action,
+      status: 'done',
+      ...(endsByItself(point.kind, set) ? { until } : {}),
+    });
     checks.set(done.id, Date.now() + time.effect);
   }
   const warnText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -193,8 +200,7 @@ export async function startHub({
       const { deviceId, point: ref, set, rest } = entry.action;
       const target = find(deviceId, ref);
       const touched = byHand.get(pointKey(deviceId, ref)) ?? 0;
-      // Something switched off stays off. Nobody wants lights coming back on by themselves.
-      if (!target || set.on === false || 'locked' in set || touched > Date.parse(entry.at)) continue;
+      if (!target || !endsByItself(target.point.kind, set) || touched > Date.parse(entry.at)) continue;
       if (!holds(target.point, set) || possible({ ...target, set: rest })) continue;
       await command(target.device, target.point, rest).catch(warn);
     }
@@ -322,10 +328,15 @@ export async function startHub({
         request,
       );
       const decision = await think(look);
+      const before = new Set(activity.map((a) => a.id));
       problem = null;
       for (const action of decision.actions.slice(0, MAX_ACTIONS))
         await act(action, look.handles, decision.saw, request !== null);
       if (decision.say) say = decision.say;
+      // The model writes its words before the guard has judged, so the hub adds what is still open.
+      const open = activity.filter((a) => a.status === 'asked' && !before.has(a.id)).map((a) => a.did);
+      if (open.length)
+        say = `${decision.say ?? ''} Not done yet, I need your yes: ${open.join('; ')}.`.trim();
       const minutes = decision.look_again_minutes;
       if (againTimer) clearTimeout(againTimer);
       if (minutes)
@@ -340,7 +351,11 @@ export async function startHub({
       thinking = false;
       pushMind();
       const waiting = reasons.shift();
-      if (waiting) wake(waiting);
+      if (question) {
+        const next = question;
+        question = null;
+        consider(next).catch(warn);
+      } else if (waiting) wake(waiting);
     }
   }
 
@@ -419,8 +434,8 @@ export async function startHub({
 
     ask(text: string) {
       if (!think) throw new Error(mindDetail);
-      if (thinking) throw new Error('I am still thinking. Try again in a moment.');
-      consider(text).catch(warn);
+      if (thinking) question = text;
+      else consider(text).catch(warn);
     },
 
     pause(on: boolean) {
@@ -444,6 +459,7 @@ export async function startHub({
     people,
     activity: () => activity,
     mind,
+    said: () => say,
     tick,
     connect(client: (message: ServerMessage) => void) {
       clients.add(client);

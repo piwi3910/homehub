@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judge } from '../src/guard.ts';
+import { endsByItself, judge } from '../src/guard.ts';
 import type { Activity, Change, Device, HouseState, Kind, Value } from '../src/types.ts';
 
 const NOW = Date.parse('2026-01-10T12:00:00Z');
@@ -91,5 +91,16 @@ describe('the guard', () => {
     const undos = [did('undone', 60 * 24), did('undone', 60 * 48)];
     expect(verdict(light, { on: true }, { activity: undos })).toBe('ask');
     expect(verdict(light, { on: true }, { activity: undos.slice(1) })).toBe('do');
+  });
+
+  it.each<[Kind, Change, boolean]>([
+    ['light', { level: 40 }, true],
+    ['climate', { target: 21 }, true],
+    ['light', { on: false }, false],
+    ['garage', { level: 0 }, false],
+    ['lock', { locked: true }, false],
+    ['switch', { on: true }, false],
+  ])('lets a changed %s to %j go back by itself: %s', (kind, set, back) => {
+    expect(endsByItself(kind, set)).toBe(back);
   });
 });

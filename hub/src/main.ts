@@ -31,7 +31,8 @@ const ai =
         url: aiUrl,
         model,
         key: env.HOMEHUB_AI_KEY,
-        timeoutMs: Number(env.HOMEHUB_AI_TIMEOUT_SECONDS ?? 15) * 1000,
+        timeoutMs: Number(env.HOMEHUB_AI_TIMEOUT_SECONDS ?? 45) * 1000,
+        effort: env.HOMEHUB_AI_EFFORT || undefined,
       })
     : null;
 

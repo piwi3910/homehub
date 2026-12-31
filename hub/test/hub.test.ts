@@ -107,8 +107,11 @@ describe('the hub', () => {
     home.play('unlocked');
     const question = await until(() => hub.activity().find((a) => a.status === 'asked'));
     expect(find('hall-lock').points[0]?.state.locked).toBe(false);
+    await until(() => hub.said()?.includes('Not done yet, I need your yes: Did it'));
     await hub.people.answer(question.id, true);
     await until(() => find('hall-lock').points[0]?.state.locked === true);
+    expect(hub.activity()[0]).toMatchObject({ status: 'done' });
+    expect(hub.activity()[0]?.until).toBeUndefined();
     await expect(hub.people.answer(question.id, true)).rejects.toThrow('no longer open');
   });
 
@@ -135,6 +138,23 @@ describe('the hub', () => {
     await hub.tick();
     await until(() => find('living-lamp').points[0]?.state.on === false);
     expect(hub.activity().find((a) => a.id === done.id)?.status).toBe('ended');
+  });
+
+  it('answers a question that came in while it was thinking', async () => {
+    let finish = () => {};
+    const busy = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { hub, home, looks } = await start(async () => {
+      if (looks.length === 1) await busy;
+      return nothing;
+    });
+    home.play('clouds');
+    await until(() => looks.length === 1);
+    hub.people.ask('Is it dark?');
+    finish();
+    await until(() => looks.length === 2);
+    expect(looks[1]?.text).toContain('REQUEST "Is it dark?"');
   });
 
   it('stops asking the AI at the daily limit', async () => {

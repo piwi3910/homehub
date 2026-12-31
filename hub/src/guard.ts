@@ -14,6 +14,12 @@ export const TARGET_LIMITS = { min: 17, max: 23 };
  */
 const ALONE: ReadonlySet<Kind> = new Set(['light', 'cover', 'media', 'climate']);
 
+/**
+ * Whether a change goes back by itself when its time is up. What needs a yes never moves by itself, so a
+ * closed garage door stays closed. What was switched off stays off.
+ */
+export const endsByItself = (kind: Kind, set: Change) => ALONE.has(kind) && set.on !== false;
+
 /** Which changes make sense for each kind. */
 const SETTABLE: Partial<Record<Kind, (keyof Change)[]>> = {
   light: ['on', 'level'],

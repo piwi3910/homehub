@@ -43,6 +43,8 @@ export function localModel(options: {
   key?: string;
   /** A decision that takes longer is dropped, because the house has moved on. */
   timeoutMs?: number;
+  /** Less effort is faster, on models that know this setting. */
+  effort?: string;
 }): { think: Think; check: () => Promise<void> } {
   const url = new URL(`${options.url.replace(/\/$/, '')}/chat/completions`);
   const { $schema: _, ...schema } = z.toJSONSchema(Decision);
@@ -61,6 +63,7 @@ export function localModel(options: {
       body: JSON.stringify({
         model: options.model,
         max_tokens: MAX_TOKENS,
+        reasoning_effort: options.effort,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: text },
@@ -79,7 +82,7 @@ export function localModel(options: {
 
   const think: Think = async ({ text }) => {
     await assertAtHome(url);
-    const signal = AbortSignal.timeout(options.timeoutMs ?? 15_000);
+    const signal = AbortSignal.timeout(options.timeoutMs ?? 45_000);
     try {
       return await decide(text, signal);
     } catch (error) {
