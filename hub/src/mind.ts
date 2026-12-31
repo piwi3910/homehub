@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type Area, EMPTY_MINUTES, emptyFor, lightLevel, staysDark, type WalkIn } from './areas.ts';
 import type { Activity, Change, Device, HouseState, Point } from './types.ts';
 
 export const Decision = z.object({
@@ -17,6 +18,23 @@ export const Decision = z.object({
       minutes: z.number().describe('How long the change should last, 15 to 480.'),
     }),
   ),
+  walk_in: z
+    .array(
+      z.object({
+        area: z.string().describe('The name of the area, exactly as listed.'),
+        lights: z
+          .array(
+            z.object({
+              handle: z.string(),
+              level: z.number().nullable().describe('Percent, or null for lights that are only on or off.'),
+            }),
+          )
+          .describe('Empty to keep it dark.'),
+        why: z.string().describe('The reason, in one short sentence.'),
+        hours: z.number().describe('How long this choice stays right, 1 to 12.'),
+      }),
+    )
+    .describe('New walk-in lighting for areas where it should change. Usually empty.'),
   say: z
     .string()
     .nullable()
@@ -37,7 +55,10 @@ How to decide:
 - Make the smallest change that solves the problem.
 - You may propose locks, switches and garage doors. The hub asks the people first.
 - Heating can be set from 17 to 23 °C. Do not heat a room with an open window.
-- Lights in rooms people may be using stay as they are.
+- Where people may be, never turn a light off. Dim lights or set a scene there only when it clearly fits what they are doing.
+- Lights in an area may go off once it has been empty for ${EMPTY_MINUTES} minutes.
+- When someone walks into a dark area, its walk-in lighting comes on at once, without you. Keep that choice right for the time of day with walk_in. Late at night, dim or dark is often better.
+- For lights marked "suggest only", the hub asks the people first.
 - Only use handles from the list. Never invent one.
 
 How to speak: plain, short, first person, no exclamation marks. Say something only for safety, an answer to a request, or news people want right now. The app lists your actions and whether they happened, so never claim one yourself.
@@ -91,12 +112,15 @@ export function describe(
   recent: string[],
   activity: Activity[],
   request: string | null,
+  areas: { area: Area; choice: WalkIn | undefined }[] = [],
   now = Date.now(),
 ): Look {
   const handles: Look['handles'] = new Map();
+  const labels = new Map<string, string>();
   const rooms = new Map<string, string[]>();
   for (const device of house.devices) {
     const parts: string[] = [];
+    const several = device.points.filter((p) => CONTROLLABLE.has(p.kind)).length > 1;
     for (const point of device.points) {
       if (!USEFUL.has(point.kind)) continue;
       let handle = '';
@@ -105,7 +129,15 @@ export function describe(
         handles.set(handle, { device, point });
       }
       const state = device.doubt ? `unknown (${device.doubt})` : pointText(point);
-      parts.push(`${handle ? `[${handle}] ` : ''}${point.kind}: ${state}`);
+      const what = point.powers
+        ? `light "${point.powers}", only on or off`
+        : several && CONTROLLABLE.has(point.kind)
+          ? `${point.kind} "${point.name}"`
+          : point.kind;
+      labels.set(`${device.id}/${point.ref}`, point.powers ?? device.name);
+      parts.push(
+        `${handle ? `[${handle}] ` : ''}${what}${point.suggestOnly ? ', suggest only' : ''}: ${state}`,
+      );
     }
     if (parts.length === 0) continue;
     const room = device.room ?? 'No room set';
@@ -115,7 +147,28 @@ export function describe(
   const people = house.people.map(
     (p, i) => `person ${i + 1} ${p.home === null ? 'unknown' : p.home ? 'home' : 'away'}`,
   );
-  const done = activity.slice(0, 10).map((a) => `- ${age(a.at, now)}: ${a.did} [${a.status}]`);
+  const areaLines = areas.flatMap(({ area, choice }) => {
+    const empty = emptyFor(area, house, now);
+    const who =
+      empty === null
+        ? 'unknown if anyone is there'
+        : empty === 0
+          ? 'someone is there'
+          : `empty for ${empty}m`;
+    const lights = choice?.lights.map(
+      (l) => `${labels.get(`${l.deviceId}/${l.point}`) ?? 'a light'}${l.set.level ? ` ${l.set.level}%` : ''}`,
+    );
+    const next = staysDark(area, house.sun, new Date(now))
+      ? 'stays dark at this hour, as the people want'
+      : choice && Date.parse(choice.until) > now
+        ? `${lights?.join(', ') || 'stay dark'} (your choice, ${age(choice.at, now)})`
+        : 'standard, because you made no recent choice';
+    return `  ${area.name}: ${who}; ${lightLevel(area, house) ?? 'unknown'} lx, dark below ${area.darkBelow}; walk-in lighting: ${next}`;
+  });
+  const done = activity
+    .filter((a) => a.by !== 'you')
+    .slice(0, 10)
+    .map((a) => `- ${age(a.at, now)}: ${a.did} [${a.status}]`);
   const onlyWatching = house.devices.every((d) => !d.canAct);
   const text = [
     ...(onlyWatching
@@ -128,6 +181,7 @@ export function describe(
     `SUN ${house.sun ?? 'unknown'}  WEATHER ${house.weather ? `${house.weather.condition}, ${house.weather.temperature ?? '?'}°C` : 'unknown'}`,
     'HOUSE',
     ...[...rooms].flatMap(([room, lines]) => [room, ...lines]),
+    ...(areaLines.length ? ['AREAS', ...areaLines] : []),
     'LAST 30 MINUTES',
     ...(recent.length ? recent.map((r) => `- ${r}`) : ['- nothing']),
     'WHAT YOU DID',

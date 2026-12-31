@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isNamed, type Settings } from './areas.ts';
 import { doubtAbout, learnGap, type Rhythm } from './freshness.ts';
 import type {
   AdapterMessage,
@@ -32,13 +33,15 @@ const sameState = (a: Point, b: Point) =>
 
 /** The one live picture of the whole house. */
 export class House {
+  private settings: Settings | undefined;
   private records = new Map<string, DeviceRecord>();
   private byConnection = new Map<string, string>();
   private doubts = new Map<string, Doubt | null>();
   private links: HouseState['links'] = {};
   private surroundings: Surroundings = { people: [], sun: null, weather: null };
 
-  constructor(saved: DeviceRecord[] = []) {
+  constructor(saved: DeviceRecord[] = [], settings?: Settings) {
+    this.settings = settings;
     for (const record of saved) this.keep(record);
   }
 
@@ -150,6 +153,14 @@ export class House {
     this.byConnection.set(`${record.connection.adapter} ${record.connection.ref}`, record.id);
   }
 
+  /** Adds what the settings say about a point. */
+  private mark(connection: Device['connection'], point: Point): Point {
+    const named = (name: string) => isNamed(name, { connection }, point);
+    const powers = Object.entries(this.settings?.lightSwitches ?? {}).find(([name]) => named(name))?.[1];
+    const suggestOnly = this.settings?.areas.some((a) => a.suggestOnly.some(named));
+    return { ...point, ...(powers && { powers }), ...(suggestOnly && { suggestOnly }) };
+  }
+
   private view({ id, connection, report, rhythm, gone }: DeviceRecord, now: number): Device {
     const link = this.links[connection.adapter];
     return {
@@ -158,7 +169,7 @@ export class House {
       name: report.name,
       room: report.room,
       heardAt: report.heardAt,
-      points: report.points,
+      points: this.settings ? report.points.map((p) => this.mark(connection, p)) : report.points,
       canAct: link?.canAct ?? false,
       doubt: doubtAbout({ ...report, linkUp: link?.up ?? false, gone, rhythm, now }),
     };

@@ -1,3 +1,4 @@
+import { EMPTY_MINUTES } from './areas.ts';
 import type { Activity, Change, Device, HouseState, Kind, Point } from './types.ts';
 
 const MINUTE = 60_000;
@@ -18,7 +19,15 @@ const ALONE: ReadonlySet<Kind> = new Set(['light', 'cover', 'media', 'climate'])
  * Whether a change goes back by itself when its time is up. What needs a yes never moves by itself, so a
  * closed garage door stays closed. What was switched off stays off.
  */
-export const endsByItself = (kind: Kind, set: Change) => ALONE.has(kind) && set.on !== false;
+export const endsByItself = (point: Point, set: Change, rest: Change) =>
+  alone(point) &&
+  set.on !== false &&
+  // A timer never leaves someone in the dark. The AI turns lights off when nobody is there.
+  !(isLight(point) && (turnsOff(set) || turnsOff(rest)));
+
+export const isLight = (point: Point) => point.kind === 'light' || point.powers !== undefined;
+const turnsOff = (set: Change) => set.on === false || set.level === 0;
+const alone = (point: Point) => !point.suggestOnly && (ALONE.has(point.kind) || isLight(point));
 
 /** Which changes make sense for each kind. */
 const SETTABLE: Partial<Record<Kind, (keyof Change)[]>> = {
@@ -64,6 +73,8 @@ export function judge(
     paused: boolean;
     /** The person asked for this just now, in their own words. */
     requested: boolean;
+    /** Minutes the light's area has been empty, null when that is unknown. Left out when it has no area. */
+    emptyFor?: number | null;
     now: number;
   },
 ): Verdict {
@@ -72,12 +83,20 @@ export function judge(
   if (context.paused) return no('You paused the AI');
   const impossible = possible(proposal);
   if (impossible) return no(impossible);
-  if (!ALONE.has(point.kind)) return ask(`I always ask before I change ${device.name}`);
+  if (
+    isLight(point) &&
+    turnsOff(set) &&
+    !context.requested &&
+    context.emptyFor !== undefined &&
+    (context.emptyFor ?? 0) < EMPTY_MINUTES
+  )
+    return no(`Lights go off only after the room has been empty for ${EMPTY_MINUTES} minutes`);
+  if (!alone(point)) return ask(`I always ask before I change ${device.name}`);
   if (set.target !== undefined && (set.target < TARGET_LIMITS.min || set.target > TARGET_LIMITS.max))
     return no(`Heating stays between ${TARGET_LIMITS.min} and ${TARGET_LIMITS.max} °C`);
 
   const same = context.activity.filter(
-    (a) => a.by === 'ai' && a.action?.deviceId === device.id && a.action.point === point.ref,
+    (a) => a.by !== 'you' && a.action?.deviceId === device.id && a.action.point === point.ref,
   );
   const within = (a: Activity, ms: number) => now - Date.parse(a.at) < ms;
   if (!context.requested) {

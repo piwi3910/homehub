@@ -30,6 +30,28 @@ To work on the app itself, also run `npm run app` and open the address it prints
 
 Copy `.env.example` to `.env.local`, which git ignores.
 
+**Lights in your rooms.** Homehub cannot know which wall switches power a light, or which sensor belongs to which lights. Say so in `data/home.json`, which stays out of the repository, or in the file named by `HOMEHUB_SETTINGS`:
+
+```json
+{
+  "lightSwitches": { "switch.wall_left": "Wall lights" },
+  "areas": [
+    {
+      "name": "living room",
+      "presence": ["binary_sensor.room_presence"],
+      "illuminance": "sensor.room_illuminance",
+      "darkBelow": 50,
+      "lights": ["light.reading_lamp", "switch.wall_left"],
+      "suggestOnly": ["switch.kitchen"],
+      "fallback": { "light": "light.reading_lamp", "level": 40 },
+      "stayDark": { "from": "23:30", "to": "sunrise" }
+    }
+  ]
+}
+```
+
+Two rules there do not wait for the AI. A light someone used by hand is left alone for two hours. Walking into a dark area turns on the lighting the AI chose ahead of time, or the `fallback`. The AI may turn an area's lights off only after it has been empty for 15 minutes. Switches that are not listed always ask first.
+
 **Your own Home Assistant.** Set `HOMEHUB_HOME=ha`, `HA_URL` and `HA_TOKEN`. The connection only knows how to send requests that read, and a test checks that. Zigbee2MQTT devices are followed through Home Assistant's MQTT connection, because Home Assistant itself does not know when they last spoke.
 
 **The AI.** Set `HOMEHUB_AI_URL` and `HOMEHUB_AI_MODEL` to any OpenAI-compatible endpoint on your own network, such as vLLM, llama.cpp, Ollama or LM Studio. The server has to support JSON schema output. Homehub refuses addresses outside the home network, so the state of the house stays in the house. It cannot see whether a gateway on your network passes requests on.

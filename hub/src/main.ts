@@ -1,8 +1,9 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Adapter } from './adapters/adapter.ts';
 import { homeAssistant } from './adapters/home-assistant.ts';
-import { simulatedHome } from './adapters/simulated-home.ts';
+import { SIMULATED_SETTINGS, simulatedHome } from './adapters/simulated-home.ts';
+import { Settings } from './areas.ts';
 import { openBus } from './bus.ts';
 import { startHub } from './hub.ts';
 import { localModel } from './local-model.ts';
@@ -36,6 +37,11 @@ const ai =
       })
     : null;
 
+const settingsFile = env.HOMEHUB_SETTINGS || `${root}data/home.json`;
+const settings = simulated
+  ? SIMULATED_SETTINGS
+  : Settings.parse(existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : {});
+
 // The two homes never share saved state.
 const bus = await openBus(env.NATS_URL ?? 'nats://127.0.0.1:4222', real ? 'homehub' : 'homehub-sim');
 const hub = await startHub({
@@ -44,6 +50,7 @@ const hub = await startHub({
   think: ai?.think ?? null,
   checkMind: ai?.check,
   mindDetail: ai ? 'Watching the house' : 'No AI is connected yet. Set HOMEHUB_AI_URL to your local model.',
+  settings,
   callLimit: Number(env.HOMEHUB_AI_CALLS_PER_DAY ?? 5000),
 });
 const server = await serve({

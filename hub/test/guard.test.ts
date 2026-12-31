@@ -93,14 +93,43 @@ describe('the guard', () => {
     expect(verdict(light, { on: true }, { activity: undos.slice(1) })).toBe('do');
   });
 
-  it.each<[Kind, Change, boolean]>([
-    ['light', { level: 40 }, true],
-    ['climate', { target: 21 }, true],
-    ['light', { on: false }, false],
-    ['garage', { level: 0 }, false],
-    ['lock', { locked: true }, false],
-    ['switch', { on: true }, false],
-  ])('lets a changed %s to %j go back by itself: %s', (kind, set, back) => {
-    expect(endsByItself(kind, set)).toBe(back);
+  it('trusts only switches that are marked as powering a light', () => {
+    const plug = device('switch', { on: false });
+    const [point] = plug.points;
+    if (!point) throw new Error('no point');
+    expect(verdict(plug, { on: true })).toBe('ask');
+    const marked = { ...plug, points: [{ ...point, powers: 'Wall lights' }] };
+    expect(verdict(marked, { on: true })).toBe('do');
+    expect(verdict({ ...plug, points: [{ ...point, powers: 'X', suggestOnly: true }] }, { on: true })).toBe(
+      'ask',
+    );
+  });
+
+  it.each<[number | null | undefined, boolean, string]>([
+    [0, false, 'no'],
+    [14, false, 'no'],
+    [null, false, 'no'],
+    [15, false, 'do'],
+    [undefined, false, 'do'],
+    [0, true, 'do'],
+  ])(
+    'with the area empty for %s minutes (asked: %s), turning a light off is: %s',
+    (emptyFor, requested, is) => {
+      expect(verdict(device('light', { on: true }), { on: false }, { emptyFor, requested })).toBe(is);
+      expect(verdict(device('light', { on: true }), { level: 0 }, { emptyFor, requested })).toBe(is);
+    },
+  );
+
+  it.each<[Kind, Change, Change, boolean]>([
+    ['light', { level: 40 }, { level: 80, on: true }, true],
+    ['light', { level: 40 }, { level: 80, on: false }, false],
+    ['light', { on: false }, { on: true }, false],
+    ['climate', { target: 21 }, { target: 19 }, true],
+    ['garage', { level: 0 }, { level: 100 }, false],
+    ['lock', { locked: true }, { locked: false }, false],
+    ['switch', { on: true }, { on: false }, false],
+  ])('lets a %s changed to %j from %j go back by itself: %s', (kind, set, rest, back) => {
+    const [point] = device(kind, {}).points;
+    expect(point && endsByItself(point, set, rest)).toBe(back);
   });
 });

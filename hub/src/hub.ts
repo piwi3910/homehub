@@ -1,7 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Adapter } from './adapters/adapter.ts';
 import type { Bus } from './bus.ts';
-import { endsByItself, beforeOf, holds, judge, pointKey, possible } from './guard.ts';
+import {
+  type Area,
+  areaOf,
+  EMPTY_MINUTES,
+  emptyFor,
+  findNamed,
+  isNamed,
+  lit,
+  Settings,
+  unknownNames,
+  type WalkIn,
+  walkIn,
+} from './areas.ts';
+import { beforeOf, endsByItself, HANDS_OFF_MS, holds, isLight, judge, pointKey, possible } from './guard.ts';
 import { type DeviceRecord, House, type HouseEvent } from './house.ts';
 import { type Decision, describe, type Think, toChange } from './mind.ts';
 import type { Activity, AdapterMessage, Change, Device, MindStatus, Point, ServerMessage } from './types.ts';
@@ -34,6 +47,8 @@ export interface HubOptions {
   think: Think | null;
   mindDetail: string;
   callLimit: number;
+  /** What Homehub cannot find out by itself, such as which switches power lights. */
+  settings?: Settings;
   /** Tries the AI once at the start, so a wrong setting shows at once and not at the first event. */
   checkMind?: () => Promise<void>;
   timing?: Partial<typeof TIMING>;
@@ -57,6 +72,7 @@ export async function startHub({
   think,
   mindDetail,
   callLimit,
+  settings = Settings.parse({}),
   checkMind,
   timing,
 }: HubOptions) {
@@ -65,14 +81,21 @@ export async function startHub({
   const activities = await bus.store<Activity>('activity');
   const meta = await bus.store<{ day: string; calls: number }>('meta');
 
-  const house = new House(await devices.all());
+  const choices = await bus.store<WalkIn>('walkin');
+  const hands = await bus.store<{ key: string; at: number }>('hands');
+
+  const house = new House(await devices.all(), settings);
   for (const a of adapters) house.addLink(a.id, a.execute !== undefined);
   let activity = (await activities.all()).sort((a, b) => b.at.localeCompare(a.at));
   let calls = (await meta.all())[0] ?? { day: '', calls: 0 };
 
   const clients = new Set<(message: ServerMessage) => void>();
   const saved = new Map<string, string>();
-  const byHand = new Map<string, number>();
+  const byHand = new Map((await hands.all()).map((h) => [h.key, h.at]));
+  const chosen = new Map((await choices.all()).map((c) => [c.area, c]));
+  /** Areas whose emptiness the AI already heard about. */
+  const toldEmpty = new Set<string>();
+  let settingsChecked = false;
   const expected = new Map<string, { set: Change; until: number }>();
   const checks = new Map<string, number>();
   const lastLight = new Map<string, number>();
@@ -155,6 +178,12 @@ export async function startHub({
     }
   }
 
+  /** A person's hand on a switch wins, also after a restart. */
+  function handled(key: string, at: number) {
+    byHand.set(key, at);
+    hands.put(key, { key, at }).catch(warn);
+  }
+
   /** Carries out something the AI decided, or a person approved, and records it. */
   async function carryOut(entry: Omit<Activity, 'at' | 'status'>, set: Change, minutes: number) {
     const target = entry.action && find(entry.action.deviceId, entry.action.point);
@@ -184,7 +213,7 @@ export async function startHub({
       ...entry,
       action,
       status: 'done',
-      ...(endsByItself(point.kind, set) ? { until } : {}),
+      ...(endsByItself(point, set, action.rest) ? { until } : {}),
     });
     checks.set(done.id, Date.now() + time.effect);
   }
@@ -213,10 +242,17 @@ export async function startHub({
       const { deviceId, point: ref, set, rest } = entry.action;
       const target = find(deviceId, ref);
       const touched = byHand.get(pointKey(deviceId, ref)) ?? 0;
-      if (!target || !endsByItself(target.point.kind, set) || touched > Date.parse(entry.at)) continue;
+      if (!target || !endsByItself(target.point, set, rest) || touched > Date.parse(entry.at)) continue;
       if (!holds(target.point, set) || possible({ ...target, set: rest })) continue;
       await command(target.device, target.point, rest).catch(warn);
     }
+    checkSettings();
+    for (const area of settings.areas) noticeEmpty(area, now);
+    for (const [key, at] of byHand)
+      if (now - at > HANDS_OFF_MS) {
+        byHand.delete(key);
+        hands.delete(key).catch(warn);
+      }
     if (now - lastThought > time.quiet) wake('Nothing happened for a while. Check that all is well.');
   }
 
@@ -272,10 +308,12 @@ export async function startHub({
         const ours = expected.get(key);
         if (ours && now < ours.until && holds(event.point, ours.set)) expected.delete(key);
         else if (settableChanged(event.point, event.before)) {
-          byHand.set(key, now);
+          handled(key, now);
           remember(`${event.device.name} was changed by a person or another system`);
+          noteLight(event.device.id, event.point, event.before);
         }
       }
+      if (event.type === 'point' && event.point.kind === 'motion') arrive(event).catch(warn);
       const reason = notable(event);
       if (!reason) continue;
       remember(reason);
@@ -284,6 +322,109 @@ export async function startHub({
     }
     if (events.length) pushHouse();
   }
+
+  /** Writes down when people use a light themselves, to compare with what Homehub would have done. */
+  function noteLight(deviceId: string, { ref, state }: Point, before: Point) {
+    const target = find(deviceId, ref);
+    const area = target && areaOf(settings, target, (a) => [...a.lights, ...a.suggestOnly]);
+    if (!target || !area || !isLight(target.point) || typeof state.on !== 'boolean') return;
+    const empty = emptyFor(area, house.snapshot(), Date.now());
+    const level = state.on && typeof state.level === 'number' ? state.level : null;
+    const set = level === null ? { on: state.on } : { on: state.on, level };
+    const what = before.state.on === state.on ? 'changed' : `went ${state.on ? 'on' : 'off'}`;
+    record({
+      by: 'you',
+      saw: empty === 0 ? `Someone is in the ${area.name}` : `The sensor sees nobody in the ${area.name}`,
+      did: `${target.point.powers ?? target.device.name} ${what}${level === null ? '' : `, at ${level}%`}`,
+      why: 'Someone used the switch, or another system did.',
+      status: 'seen',
+      action: { deviceId, point: ref, set, before: {}, rest: {} },
+    });
+  }
+
+  /** The instant rule: walking into a dark area turns on the light. It never waits for the AI. */
+  async function arrive({ device, point, before }: HouseEvent & { type: 'point' }) {
+    if (paused || !point.known || !before?.known || !point.state.active || before.state.active) return;
+    const now = Date.now();
+    const seen = house.snapshot(now);
+    for (const area of settings.areas) {
+      const own = area.presence.some((name) => isNamed(name, device, point));
+      const others = area.presence.filter((name) => !isNamed(name, device, point));
+      if (!own || others.some((name) => findNamed(seen, name)?.point.state.active === true)) continue;
+      const plan = walkIn(area, seen, chosen.get(area.name), now);
+      for (const light of plan?.lights ?? []) {
+        const target = find(light.deviceId, light.point);
+        if (!target) continue;
+        const { set } = light;
+        const verdict = judge(
+          { ...target, device: { ...target.device, canAct: true }, set },
+          { house: seen, activity, byHand, paused, requested: false, now },
+        );
+        if (verdict.verdict !== 'do') continue;
+        const name = target.point.powers ?? target.device.name;
+        const old = beforeOf(target.point, set);
+        const entry = {
+          id: randomUUID(),
+          by: 'rule' as const,
+          saw: `Someone walked into the dark ${area.name}`,
+          did: set.level ? `Turn on ${name} at ${set.level}%` : `Turn on ${name}`,
+          why: plan?.why ?? '',
+          action: { deviceId: light.deviceId, point: light.point, set, before: old, rest: old },
+        };
+        if (target.device.canAct) await carryOut(entry, set, 480);
+        else record({ ...entry, status: 'would' });
+      }
+    }
+  }
+
+  /** Tells the AI once when an area has been empty long enough to turn its lights off. */
+  function noticeEmpty(area: Area, now: number) {
+    const seen = house.snapshot(now);
+    const empty = emptyFor(area, seen, now);
+    if (empty === null || empty < EMPTY_MINUTES) return void toldEmpty.delete(area.name);
+    if (toldEmpty.has(area.name)) return;
+    toldEmpty.add(area.name);
+    if (area.lights.some((name) => findNamed(seen, name)?.point.state.on === true))
+      wake(`The ${area.name} has been empty for ${EMPTY_MINUTES} minutes and lights are on`);
+  }
+
+  function checkSettings() {
+    if (settingsChecked || !Object.values(house.snapshot().links).every((l) => l.up)) return;
+    settingsChecked = true;
+    const names = unknownNames(settings, house.snapshot());
+    if (names.length) warn(`The settings name things that are not in the house: ${names.join(', ')}`);
+  }
+
+  /** Keeps the lighting the AI chose for the next time someone walks in. */
+  function keepChoice(wanted: Decision['walk_in'][number], handles: ReturnType<typeof describe>['handles']) {
+    const area = settings.areas.find((a) => a.name === wanted.area);
+    if (!area) return;
+    const lights = wanted.lights.flatMap(({ handle, level }) => {
+      const found = handles.get(handle);
+      if (
+        !found ||
+        found.point.suggestOnly ||
+        !area.lights.some((n) => isNamed(n, found.device, found.point))
+      )
+        return [];
+      return [{ deviceId: found.device.id, point: found.point.ref, set: lit(found.point, level) }];
+    });
+    // Lights were wanted but none can be used. That is a mistake, not a wish for darkness.
+    if (wanted.lights.length && !lights.length) return;
+    const now = Date.now();
+    const hours = Math.min(Math.max(wanted.hours, 1), 12);
+    const choice: WalkIn = {
+      area: area.name,
+      lights,
+      why: wanted.why,
+      at: new Date(now).toISOString(),
+      until: new Date(now + hours * 60 * MINUTE).toISOString(),
+    };
+    chosen.set(area.name, choice);
+    choices.put(settingKey(area.name), choice).catch(warn);
+    bus.log('walkin', choice).catch(warn);
+  }
+  const settingKey = (name: string) => Buffer.from(name).toString('base64url');
 
   const settableChanged = (a: Point, b: Point) =>
     (['on', 'level', 'target', 'locked'] as const).some((k) => a.state[k] !== b.state[k]);
@@ -343,12 +484,14 @@ export async function startHub({
         recent.map((r) => r.text),
         activity,
         request,
+        settings.areas.map((area) => ({ area, choice: chosen.get(area.name) })),
       );
       const decision = await think(look);
       const before = new Set(activity.map((a) => a.id));
       problem = null;
       for (const action of decision.actions.slice(0, MAX_ACTIONS))
         await act(action, look.handles, decision.saw, request !== null);
+      for (const wanted of decision.walk_in) keepChoice(wanted, look.handles);
       if (decision.say) say = decision.say;
       // The model writes its words before the guard has judged, so the hub adds what is still open.
       const open = activity.filter((a) => a.status === 'asked' && !before.has(a.id)).map((a) => a.did);
@@ -404,10 +547,19 @@ export async function startHub({
     };
     if (holds(current.point, set)) return;
     const watching = !current.device.canAct;
+    const area = areaOf(settings, current);
     const verdict = judge(
       // In a home it may only watch, the guard still says what it would have allowed.
       { ...current, device: { ...current.device, canAct: true }, set },
-      { house: house.snapshot(), activity, byHand, paused, requested, now: Date.now() },
+      {
+        house: house.snapshot(),
+        activity,
+        byHand,
+        paused,
+        requested,
+        emptyFor: area && emptyFor(area, house.snapshot(), Date.now()),
+        now: Date.now(),
+      },
     );
     if (watching && verdict.verdict !== 'no') {
       const repeated = activity.some(
@@ -416,7 +568,9 @@ export async function startHub({
           a.action?.deviceId === action.deviceId &&
           a.action.point === action.point &&
           JSON.stringify(a.action.set) === JSON.stringify(set) &&
-          Date.now() - Date.parse(a.at) < WOULD_REPEAT_MS,
+          Date.now() - Date.parse(a.at) < WOULD_REPEAT_MS &&
+          // After someone changed it, the same wish is news again.
+          current.point.changedAt < a.at,
       );
       const why = verdict.verdict === 'ask' ? `${wanted.why} I would ask you first.` : wanted.why;
       if (!repeated) record({ ...entry, action, status: 'would', why });
@@ -439,7 +593,7 @@ export async function startHub({
       if (!target) throw new Error('That device is not here');
       const problemWith = possible({ ...target, set });
       if (problemWith) throw new Error(problemWith);
-      byHand.set(pointKey(deviceId, ref), Date.now());
+      handled(pointKey(deviceId, ref), Date.now());
       await command(target.device, target.point, set);
     },
 

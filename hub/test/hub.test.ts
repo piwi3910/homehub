@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { simulatedHome } from '../src/adapters/simulated-home.ts';
+import { SIMULATED_SETTINGS, simulatedHome } from '../src/adapters/simulated-home.ts';
 import { type Bus, openBus } from '../src/bus.ts';
 import { notBefore, startHub } from '../src/hub.ts';
 import type { Decision, Look, Think } from '../src/mind.ts';
@@ -20,7 +20,13 @@ afterEach(async () => {
   for (const c of cleanup.splice(0).reverse()) await c();
 });
 
-const nothing: Decision = { saw: 'All is well', actions: [], say: null, look_again_minutes: null };
+const nothing: Decision = {
+  saw: 'All is well',
+  actions: [],
+  walk_in: [],
+  say: null,
+  look_again_minutes: null,
+};
 const fast = { settle: 20, betweenThoughts: 20, tick: 3_600_000, push: 10, effect: 1000 };
 
 async function start(
@@ -42,6 +48,7 @@ async function start(
     think,
     mindDetail: 'test',
     callLimit: options.limit ?? 100,
+    settings: SIMULATED_SETTINGS,
     timing: fast,
   });
   const stop = async () => {
@@ -70,7 +77,7 @@ const wants =
 describe('the hub', () => {
   it('shows the whole house, with silent devices as unknown', async () => {
     const { hub, find } = await start(null);
-    expect(hub.house.snapshot().devices).toHaveLength(15);
+    expect(hub.house.snapshot().devices).toHaveLength(16);
     expect(find('kitchen-leak').doubt).toBe('silent');
     expect(find('garage-sensor').doubt).toBe('silent');
     expect(find('living-light').doubt).toBeNull();
@@ -113,6 +120,67 @@ describe('the hub', () => {
     expect(hub.activity()[0]).toMatchObject({ status: 'done' });
     expect(hub.activity()[0]?.until).toBeUndefined();
     await expect(hub.people.answer(question.id, true)).rejects.toThrow('no longer open');
+  });
+
+  it('lights a dark room at once when someone walks in, without the AI', async () => {
+    const { hub, home, find } = await start(null);
+    home.play('dark-empty');
+    home.play('walk-in');
+    await until(() => find('living-lamp').points[0]?.state.on === true);
+    expect(find('living-lamp').points[0]?.state.level).toBe(40);
+    const mine = hub.activity().find((a) => a.by === 'rule');
+    expect(mine).toMatchObject({ status: 'done', did: 'Turn on Reading lamp at 40%' });
+    // A timer must not leave someone in the dark.
+    expect(mine?.until).toBeUndefined();
+    expect(hub.activity().find((a) => a.by === 'you')).toMatchObject({ status: 'seen' });
+  });
+
+  it('uses the lighting the AI chose ahead of time, and keeps it after a restart', async () => {
+    const prefix = `test-${randomUUID()}`;
+    const first = await start(
+      (look) => {
+        const handle = [...look.handles].find(([, h]) => h.point.powers)?.[0] ?? 'c999';
+        const lights = [{ handle, level: 55 }];
+        return { ...nothing, walk_in: [{ area: 'living room', lights, why: 'Dinner', hours: 3 }] };
+      },
+      { prefix },
+    );
+    first.home.play('unlocked');
+    await until(() => first.looks.length === 1 && first.hub.mind().state === 'watching');
+    expect(first.looks[0]?.text).toContain('light "Wall lights", only on or off');
+    await cleanup.pop()?.();
+
+    const { bus, hub, home, find } = await start(null, { prefix });
+    cleanup.unshift(async () => {
+      const again = await openBus(nats.url, prefix);
+      await again.destroy();
+      await again.close();
+    });
+    expect(bus).toBeDefined();
+    home.play('dark-empty');
+    home.play('walk-in');
+    await until(() => find('living-wall').points[0]?.state.on === true);
+    expect(find('living-lamp').points[0]?.state.on).toBe(false);
+    expect(hub.activity().find((a) => a.by === 'rule')?.why).toBe('Dinner');
+  });
+
+  it('leaves a light alone that someone just switched', async () => {
+    const { hub, home, find } = await start(null);
+    await hub.people.change(find('living-lamp').id, 'light', { on: false });
+    home.play('dark-empty');
+    home.play('walk-in');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(find('living-lamp').points[0]?.state.on).toBe(false);
+    expect(hub.activity().some((a) => a.by === 'rule')).toBe(false);
+  });
+
+  it('only writes down the instant rule in a home it may only watch', async () => {
+    const { hub, home, find } = await start(null, { readOnly: true });
+    home.play('dark-empty');
+    home.play('walk-in');
+    await until(() => hub.activity().some((a) => a.by === 'rule'));
+    expect(hub.activity().find((a) => a.by === 'rule')?.status).toBe('would');
+    expect(find('living-lamp').points[0]?.state.on).toBe(false);
   });
 
   it('only writes down what it would do in a home it may only watch', async () => {
@@ -158,17 +226,18 @@ describe('the hub', () => {
     await until(() => looks.length === 2);
     expect(looks[1]?.text).toContain('Reading lamp changed while you were deciding');
     expect(find('living-lamp').points[0]?.state.level).toBe(10);
-    expect(hub.activity()).toEqual([]);
+    expect(hub.activity().filter((a) => a.by === 'ai')).toEqual([]);
+    expect(hub.activity()[0]).toMatchObject({ by: 'you', did: 'Reading lamp went on, at 10%' });
   });
 
   it('ends a temporary change, unless someone took over', async () => {
-    const { hub, home, find } = await start(wants('living-lamp', 'level', 70));
+    const { hub, home, find } = await start(wants('living-light', 'level', 70));
     home.play('clouds');
     const done = await until(() => hub.activity().find((a) => a.status === 'done'));
-    await until(() => find('living-lamp').points[0]?.state.level === 70);
+    await until(() => find('living-light').points[0]?.state.level === 70);
     done.until = new Date(Date.now() - 1).toISOString();
     await hub.tick();
-    await until(() => find('living-lamp').points[0]?.state.on === false);
+    await until(() => find('living-light').points[0]?.state.level === 60);
     expect(hub.activity().find((a) => a.id === done.id)?.status).toBe('ended');
   });
 

@@ -1,3 +1,4 @@
+import { Settings } from '../areas.ts';
 import type { AdapterMessage, Change, DeviceReport, Kind, Point, Surroundings, Value } from '../types.ts';
 import type { Adapter } from './adapter.ts';
 
@@ -32,6 +33,7 @@ const HOME: Spec[] = [
       ['battery', 'battery', { value: 84 }, '%'],
     ],
   ],
+  ['living-wall', 'Wall switch', 'Living room', [['switch', 'switch', { on: false }]]],
   ['kitchen-light', 'Worktop light', 'Kitchen', [['light', 'light', { on: true, level: 80 }]]],
   ['kitchen-leak', 'Sink leak sensor', 'Kitchen', [['leak', 'leak', { active: false }]], 96],
   ['kitchen-plug', 'Coffee machine', 'Kitchen', [['plug', 'switch', { on: false }]]],
@@ -65,6 +67,19 @@ const HOME: Spec[] = [
   ],
   ['garage-sensor', 'Garage door sensor', 'Garage', [['contact', 'contact', { active: false }]], 41],
 ];
+
+export const SIMULATED_SETTINGS = Settings.parse({
+  lightSwitches: { 'living-wall/switch': 'Wall lights' },
+  areas: [
+    {
+      name: 'living room',
+      presence: ['living-sensor/motion'],
+      illuminance: 'living-sensor/illuminance',
+      lights: ['living-light/light', 'living-lamp/light', 'living-wall/switch'],
+      fallback: { light: 'living-lamp/light', level: 40 },
+    },
+  ],
+});
 
 const NAMES: Partial<Record<Kind, string>> = { climate: 'Heating', contact: 'Opening', switch: 'Power' };
 const named = (kind: Kind) => NAMES[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
@@ -147,6 +162,18 @@ export function simulatedHome(): SimulatedHome {
     'window-close': {
       label: 'Bedroom window closes',
       run: () => set('bedroom-window', 'contact', { active: false }),
+    },
+    'dark-empty': {
+      label: 'Dark, empty living room',
+      run: () => {
+        set('living-light', 'light', { on: false });
+        set('living-sensor', 'illuminance', { value: 4 });
+        set('living-sensor', 'motion', { active: false });
+      },
+    },
+    'walk-in': {
+      label: 'Someone walks into the living room',
+      run: () => set('living-sensor', 'motion', { active: true }),
     },
     unlocked: {
       label: 'Front door is left unlocked',

@@ -6,6 +6,7 @@ import {
   CircleX,
   Clock,
   Eye,
+  Hand,
   type LucideIcon,
   Sparkles,
   Undo2,
@@ -17,6 +18,7 @@ import type { ClientRequest, Hub } from './hub.ts';
 import { clock, STATUS } from './words.ts';
 
 const ICONS: Record<ActivityStatus, LucideIcon> = {
+  seen: Hand,
   would: Eye,
   done: CircleCheck,
   asked: CircleHelp,
