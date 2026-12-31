@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type Area, EMPTY_MINUTES, emptyFor, lightLevel, staysDark, type WalkIn } from './areas.ts';
+import { type Area, EMPTY_MINUTES, emptyFor, isNamed, lightLevel, staysDark, type WalkIn } from './areas.ts';
 import { splitByRoom } from './rooms.ts';
 import type { Activity, Change, Device, HouseState, Point } from './types.ts';
 
@@ -171,7 +171,10 @@ export function describe(
       : choice && Date.parse(choice.until) > now
         ? `${lights?.join(', ') || 'stay dark'} (your choice, ${age(choice.at, now)})`
         : 'standard, because you made no recent choice';
-    return `  ${area.name}: ${who}; ${lightLevel(area, house) ?? 'unknown'} lx, dark below ${area.darkBelow}; walk-in lighting: ${next}`;
+    const own = [...handles]
+      .filter(([, h]) => area.lights.some((name) => isNamed(name, h.device, h.point)))
+      .map(([handle]) => handle);
+    return `  ${area.name} (lights ${own.join(', ') || 'unknown'}): ${who}; ${lightLevel(area, house) ?? 'unknown'} lx, dark below ${area.darkBelow}; walk-in lighting: ${next}`;
   });
   const done = activity
     .filter((a) => a.by === 'ai' || a.by === 'rule')

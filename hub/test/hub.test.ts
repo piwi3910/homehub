@@ -177,6 +177,7 @@ describe('the hub', () => {
     await until(() => looks.length === 1);
     const byPeople = hub.activity().filter((a) => a.by === 'you');
     expect(byPeople.map((a) => a.did)).toEqual(['Wall lights went on']);
+    expect(looks[0]?.text).toMatch(/living room \(lights c\d+, c\d+, c\d+\): someone is there/);
     expect(looks[0]?.text.match(/Wall lights", only on or off: on=true/g)).toHaveLength(1);
     home.set('living-wall', 'switch', { on: false });
     await until(() => hub.activity().filter((a) => a.by === 'you').length === 2);
