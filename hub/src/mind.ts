@@ -100,7 +100,7 @@ export function describe(
     for (const point of device.points) {
       if (!USEFUL.has(point.kind)) continue;
       let handle = '';
-      if (CONTROLLABLE.has(point.kind) && device.canAct && !device.doubt) {
+      if (CONTROLLABLE.has(point.kind) && !device.doubt) {
         handle = `c${handles.size + 1}`;
         handles.set(handle, { device, point });
       }
@@ -116,7 +116,13 @@ export function describe(
     (p, i) => `person ${i + 1} ${p.home === null ? 'unknown' : p.home ? 'home' : 'away'}`,
   );
   const done = activity.slice(0, 10).map((a) => `- ${age(a.at, now)}: ${a.did} [${a.status}]`);
+  const onlyWatching = house.devices.every((d) => !d.canAct);
   const text = [
+    ...(onlyWatching
+      ? [
+          'MODE You may only watch this home. Decide as if you could act: your actions are written down as what you would do, and nothing changes. Do not repeat what is marked [would].',
+        ]
+      : []),
     `TIME ${new Date(now).toLocaleString('en-GB', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}`,
     `PEOPLE ${people.join(', ') || 'unknown'}`,
     `SUN ${house.sun ?? 'unknown'}  WEATHER ${house.weather ? `${house.weather.condition}, ${house.weather.temperature ?? '?'}°C` : 'unknown'}`,

@@ -148,6 +148,7 @@ export const STATUS: Record<
   ActivityStatus,
   { label: string; tone: 'good' | 'info' | 'warn' | 'bad' | 'neutral' }
 > = {
+  would: { label: 'Would do', tone: 'info' },
   done: { label: 'Done', tone: 'good' },
   asked: { label: 'Needs you', tone: 'warn' },
   declined: { label: 'You said no', tone: 'neutral' },

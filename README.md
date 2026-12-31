@@ -52,7 +52,7 @@ flowchart LR
   Hub <--> App[React app]
 ```
 
-- **Adapters** ([adapter.ts](hub/src/adapters/adapter.ts)) are small. An adapter without an `execute` function is read only. A device keeps its Homehub identity when the adapter behind it changes, which is what makes moving it from Home Assistant to native possible.
+- **Adapters** ([adapter.ts](hub/src/adapters/adapter.ts)) are small. An adapter without an `execute` function is read only, and there the AI only writes down what it would do. A device keeps its Homehub identity when the adapter behind it changes, which is what makes moving it from Home Assistant to native possible.
 - **The house** ([house.ts](hub/src/house.ts), [freshness.ts](hub/src/freshness.ts)) learns how often each device normally speaks and doubts it when it stops.
 - **The AI** ([mind.ts](hub/src/mind.ts), [local-model.ts](hub/src/local-model.ts)) gets the whole house as text and answers with a decision. It gets no names of people.
 - **The guard** ([guard.ts](hub/src/guard.ts)) judges every decision:

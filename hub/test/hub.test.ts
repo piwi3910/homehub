@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { simulatedHome } from '../src/adapters/simulated-home.ts';
 import { type Bus, openBus } from '../src/bus.ts';
-import { startHub } from '../src/hub.ts';
+import { notBefore, startHub } from '../src/hub.ts';
 import type { Decision, Look, Think } from '../src/mind.ts';
 import { serve } from '../src/server.ts';
 import type { HouseState, ServerMessage } from '../src/types.ts';
@@ -25,7 +25,7 @@ const fast = { settle: 20, betweenThoughts: 20, tick: 3_600_000, push: 10, effec
 
 async function start(
   decide: ((look: Look) => Decision | Promise<Decision>) | null,
-  options: { prefix?: string; limit?: number } = {},
+  options: { prefix?: string; limit?: number; readOnly?: boolean } = {},
 ) {
   const bus: Bus = await openBus(nats.url, options.prefix ?? `test-${randomUUID()}`);
   const looks: Look[] = [];
@@ -38,7 +38,7 @@ async function start(
   const home = simulatedHome();
   const hub = await startHub({
     bus,
-    adapters: [home],
+    adapters: [options.readOnly ? { ...home, execute: undefined } : home],
     think,
     mindDetail: 'test',
     callLimit: options.limit ?? 100,
@@ -113,6 +113,38 @@ describe('the hub', () => {
     expect(hub.activity()[0]).toMatchObject({ status: 'done' });
     expect(hub.activity()[0]?.until).toBeUndefined();
     await expect(hub.people.answer(question.id, true)).rejects.toThrow('no longer open');
+  });
+
+  it('only writes down what it would do in a home it may only watch', async () => {
+    const { hub, home, looks, find } = await start(
+      (look) => ({
+        ...nothing,
+        actions: [
+          ...wants('living-lamp', 'level', 70)(look).actions,
+          ...wants('hall-lock', 'lock')(look).actions,
+        ],
+      }),
+      { readOnly: true },
+    );
+    home.play('unlocked');
+    await until(() => hub.activity().length === 2);
+    expect(hub.activity().map((a) => a.status)).toEqual(['would', 'would']);
+    expect(hub.activity().some((a) => a.why.includes('I would ask you first'))).toBe(true);
+    expect(looks[0]?.text).toContain('only watch');
+    home.play('clouds');
+    await until(() => looks.length === 2 && hub.mind().state === 'watching');
+    expect(hub.activity()).toHaveLength(2);
+    expect(find('living-lamp').points[0]?.state.on).toBe(false);
+    expect(find('hall-lock').points[0]?.state.locked).toBe(false);
+  });
+
+  it('spreads its decisions over the day', () => {
+    const HOUR = 3_600_000;
+    expect(notBefore(19, 240)).toBe(0);
+    expect(notBefore(20, 240)).toBe(0.1 * HOUR);
+    expect(notBefore(139, 240)).toBe(12 * HOUR);
+    expect(notBefore(239, 240)).toBe(22 * HOUR);
+    expect(notBefore(240, 240)).toBe(0);
   });
 
   it('drops a decision when the house changed while the AI was thinking', async () => {

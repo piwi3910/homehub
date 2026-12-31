@@ -22,6 +22,9 @@ export const TIMING = {
 };
 const MAX_ACTIONS = 8;
 const ACTIVITY_KEPT = 200;
+const WOULD_REPEAT_MS = 6 * 60 * MINUTE;
+const BURST = 20;
+const REASONS_KEPT = 20;
 const CONTROLLED = new Set(['light', 'switch', 'climate', 'cover', 'garage', 'lock']);
 
 export interface HubOptions {
@@ -34,6 +37,16 @@ export interface HubOptions {
   /** Tries the AI once at the start, so a wrong setting shows at once and not at the first event. */
   checkMind?: () => Promise<void>;
   timing?: Partial<typeof TIMING>;
+}
+
+/**
+ * How long after midnight the next decision may be made. A few may come at once, and the rest of the daily
+ * limit is spread over the day, so a busy morning does not leave the AI blind in the evening.
+ */
+export function notBefore(calls: number, limit: number): number {
+  // At the limit there is nothing to wait for: the hub then says that it is used up.
+  if (calls < BURST || calls >= limit) return 0;
+  return ((calls + 1 - BURST) / limit) * 24 * 60 * MINUTE;
 }
 
 export type Hub = Awaited<ReturnType<typeof startHub>>;
@@ -293,9 +306,13 @@ export async function startHub({
 
   function wake(reason: string) {
     if (!think || paused || stopped) return;
-    if (!reasons.includes(reason)) reasons.push(reason);
+    if (!reasons.includes(reason)) reasons = [...reasons, reason].slice(-REASONS_KEPT);
     if (thoughtTimer || thinking) return;
-    const wait = Math.max(time.settle, lastThought + time.betweenThoughts - Date.now());
+    const wait = Math.max(
+      time.settle,
+      lastThought + time.betweenThoughts - Date.now(),
+      new Date().setHours(0, 0, 0, 0) + notBefore(callsToday(), callLimit) - Date.now(),
+    );
     thoughtTimer = setTimeout(() => {
       thoughtTimer = null;
       consider(null).catch(warn);
@@ -386,11 +403,24 @@ export async function startHub({
       rest: beforeOf(current.point, set),
     };
     if (holds(current.point, set)) return;
+    const watching = !current.device.canAct;
     const verdict = judge(
-      { ...current, set },
+      // In a home it may only watch, the guard still says what it would have allowed.
+      { ...current, device: { ...current.device, canAct: true }, set },
       { house: house.snapshot(), activity, byHand, paused, requested, now: Date.now() },
     );
-    if (verdict.verdict === 'do') await carryOut({ ...entry, action }, set, wanted.minutes);
+    if (watching && verdict.verdict !== 'no') {
+      const repeated = activity.some(
+        (a) =>
+          a.status === 'would' &&
+          a.action?.deviceId === action.deviceId &&
+          a.action.point === action.point &&
+          JSON.stringify(a.action.set) === JSON.stringify(set) &&
+          Date.now() - Date.parse(a.at) < WOULD_REPEAT_MS,
+      );
+      const why = verdict.verdict === 'ask' ? `${wanted.why} I would ask you first.` : wanted.why;
+      if (!repeated) record({ ...entry, action, status: 'would', why });
+    } else if (verdict.verdict === 'do') await carryOut({ ...entry, action }, set, wanted.minutes);
     else if (verdict.verdict === 'no') record({ ...entry, action, status: 'blocked', why: verdict.because });
     else if (
       !activity.some(

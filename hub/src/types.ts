@@ -107,7 +107,9 @@ export interface HouseState extends Surroundings {
   devices: Device[];
 }
 
-export type ActivityStatus = 'done' | 'asked' | 'declined' | 'blocked' | 'failed' | 'undone' | 'ended';
+/** `would` is what the AI would do in a home it may only watch. */
+export type ActivityStatus =
+  'would' | 'done' | 'asked' | 'declined' | 'blocked' | 'failed' | 'undone' | 'ended';
 
 export interface Activity {
   id: string;

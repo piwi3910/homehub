@@ -157,7 +157,9 @@ export function HomePage({ hub, house, now }: { hub: Hub; house: HouseState; now
         </div>
         <div className="home__side">
           <section className="az-card panel">
-            <h2 className="type-h2">What I've done</h2>
+            <h2 className="type-h2">
+              {house.devices.every((d) => !d.canAct) ? 'What I would do' : "What I've done"}
+            </h2>
             {rest.length ? (
               <>
                 <ActivityList items={rest.slice(0, 5)} send={hub.send} />
