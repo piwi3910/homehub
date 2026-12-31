@@ -8,6 +8,9 @@ export interface HaState {
   last_changed: string;
   last_reported?: string;
   last_updated: string;
+  context?: { id: string; parent_id: string | null };
+  /** Added by Homehub when an automation caused this state. */
+  automatic?: boolean;
 }
 export interface HaEntity {
   entity_id: string;
@@ -107,6 +110,7 @@ export function toPoint(s: HaState, deviceName: string): Point | null {
     state: known ? stateOf(kind, domain, s) : {},
     known,
     changedAt: s.last_changed,
+    ...(s.automatic && { changedBy: 'automation' as const }),
   };
 }
 

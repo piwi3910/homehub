@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type Area, EMPTY_MINUTES, emptyFor, lightLevel, staysDark, type WalkIn } from './areas.ts';
+import { splitByRoom } from './rooms.ts';
 import type { Activity, Change, Device, HouseState, Point } from './types.ts';
 
 export const Decision = z.object({
@@ -118,11 +119,18 @@ export function describe(
   const handles: Look['handles'] = new Map();
   const labels = new Map<string, string>();
   const rooms = new Map<string, string[]>();
-  for (const device of house.devices) {
+  const lights = new Set<string>();
+  for (const device of splitByRoom(house.devices)) {
     const parts: string[] = [];
     const several = device.points.filter((p) => CONTROLLABLE.has(p.kind)).length > 1;
     for (const point of device.points) {
       if (!USEFUL.has(point.kind)) continue;
+      if (point.powers) {
+        // Several buttons for one light are one light.
+        labels.set(`${device.id}/${point.ref}`, point.powers);
+        if (lights.has(point.powers)) continue;
+        lights.add(point.powers);
+      }
       let handle = '';
       if (CONTROLLABLE.has(point.kind) && !device.doubt) {
         handle = `c${handles.size + 1}`;
@@ -166,7 +174,7 @@ export function describe(
     return `  ${area.name}: ${who}; ${lightLevel(area, house) ?? 'unknown'} lx, dark below ${area.darkBelow}; walk-in lighting: ${next}`;
   });
   const done = activity
-    .filter((a) => a.by !== 'you')
+    .filter((a) => a.by === 'ai' || a.by === 'rule')
     .slice(0, 10)
     .map((a) => `- ${age(a.at, now)}: ${a.did} [${a.status}]`);
   const onlyWatching = house.devices.every((d) => !d.canAct);

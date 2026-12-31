@@ -61,13 +61,16 @@ export class House {
       }
       case 'devices':
         for (const report of message.devices) {
-          const { record, before } = this.take(adapter, report);
+          const id = this.byConnection.get(`${adapter} ${report.ref}`);
+          const before = id ? this.device(id, now) : null;
+          const record = this.take(adapter, report);
           touched.push(record);
           if (!before) continue;
-          for (const point of report.points) {
+          // Compares what the house shows, so a second button on a light that is already on changes nothing.
+          const device = this.view(record, now);
+          for (const point of device.points) {
             const old = before.points.find((p) => p.ref === point.ref) ?? null;
-            if (!old || !sameState(old, point))
-              events.push({ type: 'point', device: this.view(record, now), point, before: old });
+            if (!old || !sameState(old, point)) events.push({ type: 'point', device, point, before: old });
           }
         }
         break;
@@ -145,7 +148,7 @@ export class House {
       gone: false,
     };
     this.keep(record);
-    return { record, before };
+    return record;
   }
 
   private keep(record: DeviceRecord) {
@@ -153,23 +156,51 @@ export class House {
     this.byConnection.set(`${record.connection.adapter} ${record.connection.ref}`, record.id);
   }
 
+  private powers(connection: Device['connection'], point: Point): string | undefined {
+    if (point.kind !== 'switch') return undefined;
+    return Object.entries(this.settings?.lightSwitches ?? {}).find(([name]) =>
+      isNamed(name, { connection }, point),
+    )?.[1];
+  }
+
   /** Adds what the settings say about a point. */
   private mark(connection: Device['connection'], point: Point): Point {
     const named = (name: string) => isNamed(name, { connection }, point);
-    const powers = Object.entries(this.settings?.lightSwitches ?? {}).find(([name]) => named(name))?.[1];
+    const given = Object.entries(this.settings?.names ?? {}).find(([name]) => named(name))?.[1];
+    const powers = this.powers(connection, point);
     const suggestOnly = this.settings?.areas.some((a) => a.suggestOnly.some(named));
-    return { ...point, ...(powers && { powers }), ...(suggestOnly && { suggestOnly }) };
+    const marked = {
+      ...point,
+      ...(given && { name: given.name }),
+      ...(given?.room && { room: given.room }),
+      ...(powers && { powers }),
+      ...(suggestOnly && { suggestOnly }),
+    };
+    if (!powers || !point.known) return marked;
+    // A light with several buttons is on when any of them is.
+    const buttons = [...this.records.values()].flatMap((r) =>
+      r.report.points.filter((p) => p.known && this.powers(r.connection, p) === powers),
+    );
+    const changedAt =
+      buttons
+        .map((p) => p.changedAt)
+        .sort()
+        .at(-1) ?? point.changedAt;
+    return { ...marked, state: { ...point.state, on: buttons.some((p) => p.state.on === true) }, changedAt };
   }
 
   private view({ id, connection, report, rhythm, gone }: DeviceRecord, now: number): Device {
     const link = this.links[connection.adapter];
+    const points = this.settings ? report.points.map((p) => this.mark(connection, p)) : report.points;
+    const [only, ...others] = points.filter((p) => p.kind === 'light' || p.kind === 'switch');
+    const given = this.settings && report.points.find((p) => p.ref === only?.ref)?.name !== only?.name;
     return {
       id,
       connection,
-      name: report.name,
+      name: only && given && others.length === 0 ? only.name : report.name,
       room: report.room,
       heardAt: report.heardAt,
-      points: this.settings ? report.points.map((p) => this.mark(connection, p)) : report.points,
+      points,
       canAct: link?.canAct ?? false,
       doubt: doubtAbout({ ...report, linkUp: link?.up ?? false, gone, rhythm, now }),
     };

@@ -55,6 +55,7 @@ const HOME: Spec[] = [
       ['humidity', 'humidity', { value: 58 }, '%'],
     ],
   ],
+  ['hall-wall', 'Hall switch', 'Hallway', [['switch', 'switch', { on: false }]]],
   ['hall-light', 'Ceiling light', 'Hallway', [['light', 'light', { on: false, level: 50 }]]],
   [
     'hall-lock',
@@ -69,13 +70,15 @@ const HOME: Spec[] = [
 ];
 
 export const SIMULATED_SETTINGS = Settings.parse({
-  lightSwitches: { 'living-wall/switch': 'Wall lights' },
+  // One light with a button in each room.
+  lightSwitches: { 'living-wall/switch': 'Wall lights', 'hall-wall/switch': 'Wall lights' },
+  names: { 'hall-wall/switch': { name: 'Wall lights', room: 'Living room' } },
   areas: [
     {
       name: 'living room',
       presence: ['living-sensor/motion'],
       illuminance: 'living-sensor/illuminance',
-      lights: ['living-light/light', 'living-lamp/light', 'living-wall/switch'],
+      lights: ['living-light/light', 'living-lamp/light', 'living-wall/switch', 'hall-wall/switch'],
       fallback: { light: 'living-lamp/light', level: 40 },
     },
   ],
@@ -87,6 +90,9 @@ const named = (kind: Kind) => NAMES[kind] ?? kind.charAt(0).toUpperCase() + kind
 export interface SimulatedHome extends Adapter {
   scenarios: { id: string; label: string }[];
   play(id: string): void;
+  /** Changes a device from outside Homehub, as a person would. */
+  set(ref: string, point: string, change: Record<string, Value>, changedBy?: 'automation'): void;
+  isOn(ref: string): boolean;
   execute(command: { ref: string; point: string; set: Change }): Promise<void>;
 }
 
@@ -126,7 +132,7 @@ export function simulatedHome(): SimulatedHome {
     weather: { condition: 'partly cloudy', temperature: 9 },
   };
 
-  function set(ref: string, pointRef: string, change: Record<string, Value>) {
+  function set(ref: string, pointRef: string, change: Record<string, Value>, changedBy?: 'automation') {
     const device = devices.get(ref);
     if (!device?.points.some((p) => p.ref === pointRef))
       throw new Error(`No ${ref}/${pointRef} in this home`);
@@ -135,7 +141,7 @@ export function simulatedHome(): SimulatedHome {
       ...device,
       heardAt: now,
       points: device.points.map((p) =>
-        p.ref === pointRef ? { ...p, state: { ...p.state, ...change }, changedAt: now } : p,
+        p.ref === pointRef ? { ...p, state: { ...p.state, ...change }, changedAt: now, changedBy } : p,
       ),
     };
     devices.set(ref, next);
@@ -202,6 +208,8 @@ export function simulatedHome(): SimulatedHome {
     play(id) {
       plays[id]?.run();
     },
+    set,
+    isOn: (ref) => devices.get(ref)?.points[0]?.state.on === true,
     async start(send) {
       report = send;
       report({ type: 'devices', devices: [...devices.values()] });

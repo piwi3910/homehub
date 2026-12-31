@@ -42,6 +42,10 @@ export interface Point {
   /** False when the source itself says it has no value. */
   known: boolean;
   changedAt: string;
+  /** Set when the source knows that an automation made the last change, and not a person. */
+  changedBy?: 'automation';
+  /** The point's own room, when it differs from its device's. */
+  room?: string;
   /** The light this switch powers, from the settings. Other switches could power anything. */
   powers?: string;
   /** The AI may only make suggestions about it. */
@@ -111,7 +115,7 @@ export interface HouseState extends Surroundings {
   devices: Device[];
 }
 
-/** `would` is what Homehub would do in a home it may only watch. `seen` is what people did themselves. */
+/** `would` is what Homehub would do in a home it may only watch. `seen` is what people or other automations did. */
 export type ActivityStatus =
   'would' | 'seen' | 'done' | 'asked' | 'declined' | 'blocked' | 'failed' | 'undone' | 'ended';
 
@@ -119,7 +123,7 @@ export interface Activity {
   id: string;
   at: string;
   /** `rule` is an instant rule, which does not wait for the AI. */
-  by: 'ai' | 'rule' | 'you';
+  by: 'ai' | 'rule' | 'you' | 'automation';
   /** What was noticed, what was done about it, and the reason. */
   saw: string;
   did: string;

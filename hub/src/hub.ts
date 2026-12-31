@@ -167,21 +167,40 @@ export async function startHub({
     return device && point ? { device, point } : null;
   }
 
+  /** All buttons of the same light, or just the point itself. */
+  function together(target: { device: Device; point: Point }) {
+    const { powers } = target.point;
+    if (!powers) return [target];
+    return house
+      .snapshot()
+      .devices.flatMap((device) =>
+        device.points.filter((p) => p.powers === powers).map((point) => ({ device, point })),
+      );
+  }
+
   async function command(device: Device, point: Point, set: Change) {
-    const key = pointKey(device.id, point.ref);
-    expected.set(key, { set, until: Date.now() + time.effect });
-    try {
-      await bus.command(device.connection.adapter, { ref: device.connection.ref, point: point.ref, set });
-    } catch (error) {
-      expected.delete(key);
-      throw error;
+    for (const button of together({ device, point })) {
+      const key = pointKey(button.device.id, button.point.ref);
+      expected.set(key, { set, until: Date.now() + time.effect });
+      try {
+        const { adapter, ref } = button.device.connection;
+        await bus.command(adapter, { ref, point: button.point.ref, set });
+      } catch (error) {
+        expected.delete(key);
+        throw error;
+      }
     }
   }
 
   /** A person's hand on a switch wins, also after a restart. */
-  function handled(key: string, at: number) {
-    byHand.set(key, at);
-    hands.put(key, { key, at }).catch(warn);
+  function handled(deviceId: string, ref: string) {
+    const target = find(deviceId, ref);
+    const at = Date.now();
+    for (const { device, point } of target ? together(target) : []) {
+      const key = pointKey(device.id, point.ref);
+      byHand.set(key, at);
+      hands.put(key, { key, at }).catch(warn);
+    }
   }
 
   /** Carries out something the AI decided, or a person approved, and records it. */
@@ -308,8 +327,11 @@ export async function startHub({
         const ours = expected.get(key);
         if (ours && now < ours.until && holds(event.point, ours.set)) expected.delete(key);
         else if (settableChanged(event.point, event.before)) {
-          handled(key, now);
-          remember(`${event.device.name} was changed by a person or another system`);
+          const automatic = event.point.changedBy === 'automation';
+          if (!automatic) handled(event.device.id, event.point.ref);
+          remember(
+            `${event.point.powers ?? event.device.name} was changed by ${automatic ? 'an automation' : 'a person or another system'}`,
+          );
           noteLight(event.device.id, event.point, event.before);
         }
       }
@@ -324,7 +346,7 @@ export async function startHub({
   }
 
   /** Writes down when people use a light themselves, to compare with what Homehub would have done. */
-  function noteLight(deviceId: string, { ref, state }: Point, before: Point) {
+  function noteLight(deviceId: string, { ref, state, changedBy }: Point, before: Point) {
     const target = find(deviceId, ref);
     const area = target && areaOf(settings, target, (a) => [...a.lights, ...a.suggestOnly]);
     if (!target || !area || !isLight(target.point) || typeof state.on !== 'boolean') return;
@@ -333,10 +355,10 @@ export async function startHub({
     const set = level === null ? { on: state.on } : { on: state.on, level };
     const what = before.state.on === state.on ? 'changed' : `went ${state.on ? 'on' : 'off'}`;
     record({
-      by: 'you',
+      by: changedBy ?? 'you',
       saw: empty === 0 ? `Someone is in the ${area.name}` : `The sensor sees nobody in the ${area.name}`,
       did: `${target.point.powers ?? target.device.name} ${what}${level === null ? '' : `, at ${level}%`}`,
-      why: 'Someone used the switch, or another system did.',
+      why: changedBy ? 'An automation did this.' : 'Someone used the switch, or another system did.',
       status: 'seen',
       action: { deviceId, point: ref, set, before: {}, rest: {} },
     });
@@ -593,7 +615,7 @@ export async function startHub({
       if (!target) throw new Error('That device is not here');
       const problemWith = possible({ ...target, set });
       if (problemWith) throw new Error(problemWith);
-      handled(pointKey(deviceId, ref), Date.now());
+      handled(deviceId, ref);
       await command(target.device, target.point, set);
     },
 

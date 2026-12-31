@@ -1,5 +1,6 @@
 import { CircleCheck, CircleHelp, Search, X } from 'lucide-react';
 import { useState } from 'react';
+import { splitByRoom } from '../../hub/src/rooms.ts';
 import type { Device } from '../../hub/src/types.ts';
 import { Badge, Button, EmptyState } from './azrty/ui.tsx';
 import { Controls } from './Controls.tsx';
@@ -34,11 +35,11 @@ export function DevicesPage({ hub, room, now }: { hub: Hub; room: string | null;
   const [onlyUnknown, setOnlyUnknown] = useState(false);
   const all = hub.house?.devices ?? [];
   const wanted = text.trim().toLowerCase();
-  const devices = all.filter(
+  const devices = (room ? splitByRoom(all) : all).filter(
     (d) =>
       (!room || (d.room ?? NO_ROOM) === room) &&
       (!onlyUnknown || d.doubt) &&
-      `${d.name} ${d.room ?? ''}`.toLowerCase().includes(wanted),
+      `${d.name} ${d.room ?? ''} ${d.points.map((p) => p.name).join(' ')}`.toLowerCase().includes(wanted),
   );
   return (
     <>

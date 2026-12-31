@@ -12,7 +12,12 @@ const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time such as 
  * Home Assistant, or by `device/point` where that is not unique.
  */
 export const Settings = z.strictObject({
-  /** Wall switches that power a light, with the light's name. Any other switch could power a freezer. */
+  /** What people call a point, and its room where the source has it wrong. */
+  names: z.record(z.string(), z.strictObject({ name: z.string(), room: z.string().optional() })).default({}),
+  /**
+   * Wall switches that power a light, with the light's name. Buttons with the same name are one light.
+   * Any other switch could power a freezer.
+   */
   lightSwitches: z.record(z.string(), z.string()).default({}),
   areas: z
     .array(
@@ -59,6 +64,7 @@ export function findNamed(house: HouseState, name: string): Found | null {
 /** Every name in the settings that matches nothing in the house. A typing mistake must not go unnoticed. */
 export function unknownNames(settings: Settings, house: HouseState): string[] {
   const names = [
+    ...Object.keys(settings.names),
     ...Object.keys(settings.lightSwitches),
     ...settings.areas.flatMap((a) => [
       ...a.presence,

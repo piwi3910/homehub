@@ -34,14 +34,15 @@ Copy `.env.example` to `.env.local`, which git ignores.
 
 ```json
 {
-  "lightSwitches": { "switch.wall_left": "Wall lights" },
+  "names": { "switch.wall_left": { "name": "Wall lights", "room": "Living room" } },
+  "lightSwitches": { "switch.wall_left": "Wall lights", "switch.hall_right": "Wall lights" },
   "areas": [
     {
       "name": "living room",
       "presence": ["binary_sensor.room_presence"],
       "illuminance": "sensor.room_illuminance",
       "darkBelow": 50,
-      "lights": ["light.reading_lamp", "switch.wall_left"],
+      "lights": ["light.reading_lamp", "switch.wall_left", "switch.hall_right"],
       "suggestOnly": ["switch.kitchen"],
       "fallback": { "light": "light.reading_lamp", "level": 40 },
       "stayDark": { "from": "23:30", "to": "sunrise" }
@@ -49,6 +50,8 @@ Copy `.env.example` to `.env.local`, which git ignores.
   ]
 }
 ```
+
+Switches with the same light name are buttons of one light: it is on when any of them is, and Homehub switches them together. `names` replaces what the source calls a point.
 
 Two rules there do not wait for the AI. A light someone used by hand is left alone for two hours. Walking into a dark area turns on the lighting the AI chose ahead of time, or the `fallback`. The AI may turn an area's lights off only after it has been empty for 15 minutes. Switches that are not listed always ask first.
 

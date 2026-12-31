@@ -73,7 +73,7 @@ export function ActivityList({
             </div>
             <div className="activity__side">
               <Badge tone={status.tone} icon={ICONS[item.status]}>
-                {status.label}
+                {item.by === 'automation' ? 'Automation' : status.label}
               </Badge>
               {item.status === 'done' && item.action && (
                 <Button

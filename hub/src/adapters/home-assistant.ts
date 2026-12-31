@@ -37,6 +37,8 @@ interface MqttMessage {
   retain: boolean;
 }
 
+const RUNS_KEPT = 200;
+
 export function homeAssistant(options: { url: string; token: string; zigbeeTopic?: string }): Adapter {
   const zigbeeTopic = options.zigbeeTopic ?? 'zigbee2mqtt';
   const url = `${options.url.replace(/^http/, 'ws').replace(/\/$/, '')}/api/websocket`;
@@ -83,6 +85,8 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
     });
   }
 
+  const automationRuns = new Set<string>();
+
   const zigbeeAddress = (device: HaDevice) =>
     device.identifiers
       .find(([source, id]) => source === 'mqtt' && id.startsWith('zigbee2mqtt_0x'))?.[1]
@@ -124,7 +128,14 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
     function onStateChanged(event: unknown) {
       const { entity_id, new_state } = (event as { data: { entity_id: string; new_state: HaState | null } })
         .data;
-      if (new_state) states.set(entity_id, new_state);
+      const { id = '', parent_id = '' } = new_state?.context ?? {};
+      // An automation that starts gives its own context to everything it changes.
+      if (entity_id.startsWith('automation.') && id) {
+        automationRuns.add(id);
+        for (const old of automationRuns) if (automationRuns.size > RUNS_KEPT) automationRuns.delete(old);
+      }
+      const automatic = automationRuns.has(id) || automationRuns.has(parent_id ?? '');
+      if (new_state) states.set(entity_id, { ...new_state, automatic });
       else states.delete(entity_id);
       if (/^(person|weather|sun)\./.test(entity_id))
         report({ type: 'surroundings', surroundings: toSurroundings(states) });

@@ -156,6 +156,22 @@ describe('Home Assistant', () => {
     await until(() => named('Shed-leak')?.doubt === null);
   });
 
+  it('knows what an automation changed, and what a person did', async () => {
+    const { ha, named } = await connected();
+    const change = (id: string, value: string, context: HaState['context']) =>
+      ha.emit('subscribe_events', { data: { entity_id: id, new_state: { ...state(id, value), context } } });
+    const by = () => named('Desk lamp')?.points[0]?.changedBy;
+    change('automation.evening', 'on', { id: 'run-1', parent_id: 'x' });
+    change('light.desk', 'off', { id: 'run-1', parent_id: 'x' });
+    await until(() => named('Desk lamp')?.points[0]?.state.on === false);
+    expect(by()).toBe('automation');
+    change('light.desk', 'on', { id: 'phone', parent_id: null });
+    await until(() => named('Desk lamp')?.points[0]?.state.on === true);
+    expect(by()).toBeUndefined();
+    change('light.desk', 'off', { id: 'scene', parent_id: 'run-1' });
+    await until(() => by() === 'automation');
+  });
+
   it('hears a Zigbee device that only repeats itself, through the message count', async () => {
     const { ha, named } = await connected();
     for (const messages of [7, 8])

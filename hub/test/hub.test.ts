@@ -77,7 +77,7 @@ const wants =
 describe('the hub', () => {
   it('shows the whole house, with silent devices as unknown', async () => {
     const { hub, find } = await start(null);
-    expect(hub.house.snapshot().devices).toHaveLength(16);
+    expect(hub.house.snapshot().devices).toHaveLength(17);
     expect(find('kitchen-leak').doubt).toBe('silent');
     expect(find('garage-sensor').doubt).toBe('silent');
     expect(find('living-light').doubt).toBeNull();
@@ -160,8 +160,39 @@ describe('the hub', () => {
     home.play('dark-empty');
     home.play('walk-in');
     await until(() => find('living-wall').points[0]?.state.on === true);
+    // Both buttons of the light were switched, and it counts once.
+    await until(() => bus && home.isOn('hall-wall') && home.isOn('living-wall'));
+    expect(hub.activity().filter((a) => a.by === 'rule')).toHaveLength(1);
     expect(find('living-lamp').points[0]?.state.on).toBe(false);
     expect(hub.activity().find((a) => a.by === 'rule')?.why).toBe('Dinner');
+  });
+
+  it('treats two buttons with one light name as one light', async () => {
+    const { hub, home, looks, find } = await start(() => nothing);
+    home.set('hall-wall', 'switch', { on: true });
+    await until(() => find('living-wall').points[0]?.state.on === true);
+    home.set('living-wall', 'switch', { on: true });
+    home.set('hall-wall', 'switch', { on: false });
+    home.play('unlocked');
+    await until(() => looks.length === 1);
+    const byPeople = hub.activity().filter((a) => a.by === 'you');
+    expect(byPeople.map((a) => a.did)).toEqual(['Wall lights went on']);
+    expect(looks[0]?.text.match(/Wall lights", only on or off: on=true/g)).toHaveLength(1);
+    home.set('living-wall', 'switch', { on: false });
+    await until(() => hub.activity().filter((a) => a.by === 'you').length === 2);
+    expect(hub.activity()[0]?.did).toBe('Wall lights went off');
+  });
+
+  it('writes down what an automation did, but does not take it for a person', async () => {
+    const { hub, home, find } = await start(null);
+    home.set('living-lamp', 'light', { on: true }, 'automation');
+    home.set('living-lamp', 'light', { on: false }, 'automation');
+    await until(() => hub.activity().length === 2);
+    expect(hub.activity()[0]).toMatchObject({ by: 'automation', status: 'seen' });
+    home.play('dark-empty');
+    home.play('walk-in');
+    // After a person's hand the lamp would be left alone.
+    await until(() => find('living-lamp').points[0]?.state.on === true);
   });
 
   it('leaves a light alone that someone just switched', async () => {

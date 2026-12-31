@@ -96,7 +96,8 @@ export function judge(
     return no(`Heating stays between ${TARGET_LIMITS.min} and ${TARGET_LIMITS.max} °C`);
 
   const same = context.activity.filter(
-    (a) => a.by !== 'you' && a.action?.deviceId === device.id && a.action.point === point.ref,
+    (a) =>
+      (a.by === 'ai' || a.by === 'rule') && a.action?.deviceId === device.id && a.action.point === point.ref,
   );
   const within = (a: Activity, ms: number) => now - Date.parse(a.at) < ms;
   if (!context.requested) {

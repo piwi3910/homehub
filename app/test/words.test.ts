@@ -25,6 +25,21 @@ const device = (points: Point[], extra: Partial<Device> = {}): Device => ({
 });
 const fine = { doubt: null };
 
+describe('a room', () => {
+  it('gets its own buttons of a shared switch, and counts a light with two buttons once', () => {
+    const button = (ref: string, room: string) =>
+      point('switch', { on: true }, { ref, room, name: 'Wall lights', powers: 'Wall lights' });
+    const all = rooms([
+      device([button('a', 'Den'), point('switch', { on: false }, { ref: 'b', room: 'Hall' })], { id: '1' }),
+      device([button('c', 'Den')], { id: '2' }),
+    ]);
+    expect(all.map((r) => [r.name, r.devices.length, r.lights, r.lightsOn])).toEqual([
+      ['Den', 2, 1, 1],
+      ['Hall', 1, 0, 0],
+    ]);
+  });
+});
+
 describe('what a device says', () => {
   it.each<[Point, string]>([
     [point('light', { on: true, level: 40 }), 'On, 40%'],

@@ -1,3 +1,4 @@
+import { splitByRoom } from '../../hub/src/rooms.ts';
 import type { ActivityStatus, Device, Doubt, Kind, Point } from '../../hub/src/types.ts';
 
 /** Shown wherever a value is not known. Never a zero, and never the last known value as if it were current. */
@@ -119,12 +120,19 @@ export interface Room {
 }
 
 export function rooms(devices: Device[]): Room[] {
-  const byName = Map.groupBy(devices, (d) => d.room ?? NO_ROOM);
+  const byName = Map.groupBy(splitByRoom(devices), (d) => d.room ?? NO_ROOM);
   return [...byName]
     .map(([name, inside]) => {
       const points = inside.flatMap((device) => device.points.map((point) => ({ device, point })));
       const live = points.filter(({ device, point }) => !device.doubt && point.known);
-      const lights = live.filter(({ point }) => point.kind === 'light');
+      // Buttons with the same light name are one light.
+      const lights = [
+        ...new Map(
+          live
+            .filter(({ point }) => point.kind === 'light' || point.powers)
+            .map((l) => [l.point.powers ?? `${l.device.id}/${l.point.ref}`, l]),
+        ).values(),
+      ];
       const thermometer = live.find(({ point }) => point.kind === 'temperature');
       const heating = live.find(({ point }) => point.kind === 'climate' && point.state.current !== undefined);
       return {
