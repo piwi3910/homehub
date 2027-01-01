@@ -2,14 +2,18 @@
 
 A home that runs itself. One AI sees the whole house, acts on what the sensors say, and asks before anything that matters. It works next to Home Assistant first, so devices can move over one at a time.
 
-This is an early version. What it does today:
+Version 0.2.0. What it does today:
 
-- Reads every device from Home Assistant, without being able to change anything there.
-- Knows how fresh each reading is. A sensor that has gone silent is shown as unknown, never as normal.
-- Lets the AI act in a made-up home, inside limits that are plain code and not part of the prompt.
-- Shows it all in a React app, built with the Azrty Design System.
+- **Devices and rooms.** Every device with its controls, history and freshness. A sensor that has gone silent is shown as unknown, never as normal.
+- **Adding devices.** Zigbee devices pair from the app, through Zigbee2MQTT or through Home Assistant. Homehub also finds what announces itself on the network, and connects Shelly devices directly.
+- **Automations and scenes.** An editor, a log of every run with its reason, and drafts from one sentence. They are plain code and run without the AI.
+- **Dashboards.** Make your own from cards, let the AI draft one, or copy the ones you have in Home Assistant.
+- **The AI.** It watches the house and acts inside limits that are plain code and not part of the prompt. You decide per device whether it may act, must ask, or never touches it.
+- **Settings.** Rooms, connections, accounts, house rules and a backup, all in the app.
 
-Not there yet: controlling a real home, accounts and sign-in, native Zigbee, and asking the AI to write a new integration.
+Every connection starts by only watching. An owner decides in the app when people may control it, and when the AI may.
+
+Not there yet: notifications on your phone, energy, voice, cameras, Zigbee without Zigbee2MQTT, and asking the AI to write a new integration. Automations copied from Home Assistant list the parts that Homehub cannot do yet, such as templates.
 
 ## Try it
 
@@ -22,15 +26,15 @@ npm run nats      # in its own terminal
 npm run hub       # in another one
 ```
 
-Open http://localhost:4280. You get a made-up home, with buttons that make something happen in it.
+Open http://localhost:4280 and make your account. You get a made-up home, with buttons that make something happen in it.
 
 To work on the app itself, also run `npm run app` and open the address it prints.
 
 ## Settings
 
-Copy `.env.example` to `.env.local`, which git ignores.
+You set up almost everything in the app. What the hub needs before it starts goes in `.env.local`, which git ignores. Copy `.env.example` to begin. The connection, the AI and `data/home.json` from there are only the first values: after the first start, the app is where you change them.
 
-**Lights in your rooms.** Homehub cannot know which wall switches power a light, or which sensor belongs to which lights. Say so in `data/home.json`, which stays out of the repository, or in the file named by `HOMEHUB_SETTINGS`:
+**Lights in your rooms.** Homehub cannot know which wall switches power a light, or which sensor belongs to which lights. Say so in the app, on the device's page and under Settings, Walk-in lighting. Or start from a `data/home.json`, which stays out of the repository:
 
 ```json
 {
@@ -53,39 +57,47 @@ Copy `.env.example` to `.env.local`, which git ignores.
 
 Switches with the same light name are buttons of one light: it is on when any of them is, and Homehub switches them together. `names` replaces what the source calls a point.
 
-Two rules there do not wait for the AI. A light someone used by hand is left alone for two hours. Walking into a dark area turns on the lighting the AI chose ahead of time, or the `fallback`. The AI may turn an area's lights off only after it has been empty for 15 minutes. Switches that are not listed always ask first.
+Two rules there do not wait for the AI. A light someone used by hand is left alone for two hours, or as long as you set. Walking into a dark area turns on the lighting the AI chose ahead of time, or the `fallback`. The AI may turn an area's lights off only after it has been empty for 15 minutes. Switches that are not listed always ask first.
 
-**Your own Home Assistant.** Set `HOMEHUB_HOME=ha`, `HA_URL` and `HA_TOKEN`. The connection only knows how to send requests that read, and a test checks that. Zigbee2MQTT devices are followed through Home Assistant's MQTT connection, because Home Assistant itself does not know when they last spoke.
+**Your own home.** Set `HOMEHUB_HOME=home`. Add Home Assistant, Zigbee2MQTT or Shelly in the app, or set `HA_URL` and `HA_TOKEN` to start with Home Assistant. While a connection only watches, its adapter knows no request that changes anything, and a test checks that. Zigbee2MQTT devices are followed through Home Assistant's MQTT connection, because Home Assistant itself does not know when they last spoke.
 
 **The AI.** Set `HOMEHUB_AI_URL` and `HOMEHUB_AI_MODEL` to any OpenAI-compatible endpoint on your own network, such as vLLM, llama.cpp, Ollama or LM Studio. The server has to support JSON schema output. Homehub refuses addresses outside the home network, so the state of the house stays in the house. It cannot see whether a gateway on your network passes requests on.
 
-There are no accounts yet, so the hub only listens on your own computer. Do not open it to your network.
+**Other devices in the house.** The hub listens on your own computer until you set `HOST` to its address on your network. Make your account first, because the first person to open a new Homehub becomes its owner. The connection is not encrypted, so use it at home only, or put a proxy with HTTPS in front and name its host in `HOMEHUB_HOSTS`.
+
+**What is where.** Accounts, tokens and keys are in `data/*.private.json`, readable by you only. Measurements are in a SQLite file next to it, for 90 days. The rest is in NATS. A backup from the app holds no secrets.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  HA[Home Assistant] --> A1[Adapter]
-  Sim[Made-up home] <--> A2[Adapter]
-  A1 --> N((NATS))
-  A2 <--> N
+  HA[Home Assistant] <--> A[Adapters]
+  Z[Zigbee2MQTT] <--> A
+  S[Shelly] <--> A
+  Sim[Made-up home] <--> A
+  A <--> N((NATS))
   N <--> Hub[Hub: whole house, freshness]
   Hub <--> AI[Local model]
+  Hub <--> Auto[Automations and scenes]
+  Hub --> H[(History)]
   Hub --> G{Guard}
   G -->|allowed| N
   G -->|needs a person| App
   Hub <--> App[React app]
 ```
 
-- **Adapters** ([adapter.ts](hub/src/adapters/adapter.ts)) are small. An adapter without an `execute` function is read only, and there the AI only writes down what it would do. A device keeps its Homehub identity when the adapter behind it changes, which is what makes moving it from Home Assistant to native possible.
+- **Adapters** ([adapter.ts](hub/src/adapters/adapter.ts)) are small. An adapter without an `execute` function is read only, and there the AI and the automations only write down what they would do. A device keeps its Homehub identity when the adapter behind it changes, which is what makes moving it from Home Assistant to native possible.
 - **The house** ([house.ts](hub/src/house.ts), [freshness.ts](hub/src/freshness.ts)) learns how often each device normally speaks and doubts it when it stops.
+- **Setup** ([setup.ts](hub/src/setup.ts), [server.ts](hub/src/server.ts)) keeps what people made and checks who may change it.
 - **The AI** ([mind.ts](hub/src/mind.ts), [local-model.ts](hub/src/local-model.ts)) gets the whole house as text and answers with a decision. It gets no names of people.
 - **The guard** ([guard.ts](hub/src/guard.ts)) judges every decision:
   - Lights, blinds, media and heating between 17 and 23 °C are free to use.
   - Locks, garage doors and plain switches always need a yes.
   - What a person changed by hand is left alone for two hours.
+  - What an owner set on a device's page wins: act, ask, or never. Locks, garage doors and alarms cannot be set to act.
   - Two undos in a week turn an action into a question.
-- **When the AI is off or fails**, the app and manual control keep working.
+- **Automations** ([automations.ts](hub/src/automations.ts)) are checked data, not scripts. The AI drafts the same data that the editor makes, and a draft starts turned off.
+- **When the AI is off or fails**, the app, the automations and manual control keep working.
 
 ## Checks
 

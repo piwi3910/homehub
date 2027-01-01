@@ -1,10 +1,12 @@
 import { CircleHelp, Lightbulb, Send, Sparkles, Thermometer, TriangleAlert } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
+import { shown } from '../../hub/src/rooms.ts';
 import type { HouseState } from '../../hub/src/types.ts';
 import { ActivityList, Question } from './Activity.tsx';
 import { Badge, Button } from './azrty/ui.tsx';
-import type { Hub } from './hub.ts';
-import { NO_ROOM, type Room, reading, rooms, UNKNOWN, whyUnknown } from './words.ts';
+import type { Ready } from './hub.ts';
+import { iconOf } from './parts.tsx';
+import { ago, NO_ROOM, type Room, reading, rooms, UNKNOWN, whyUnknown } from './words.ts';
 
 function headline(house: HouseState, all: Room[], questions: number): string {
   const alarms = all.flatMap((r) => r.alarms);
@@ -14,7 +16,7 @@ function headline(house: HouseState, all: Room[], questions: number): string {
   if (first && alarms.length === 1)
     return `${first.device.name} is ${reading(first.point, first.device).toLowerCase()}.`;
   if (alarms.length) return `${alarms.length} things are open or unlocked.`;
-  const unknown = house.devices.filter((d) => d.doubt).length;
+  const unknown = shown(house.devices).filter((d) => d.doubt).length;
   if (unknown) return `${unknown} ${unknown === 1 ? 'device is' : 'devices are'} unknown. The rest is fine.`;
   return 'Everything is as it should be.';
 }
@@ -36,11 +38,18 @@ function around(house: HouseState): string {
   return parts.join(' · ');
 }
 
-function RoomCard({ room }: { room: Room }) {
+export const Around = ({ house }: { house: HouseState }) => (
+  <p className="around">{around(house) || 'No connection tells me about the weather.'}</p>
+);
+
+export function RoomCard({ hub, room }: { hub: Ready; room: Room }) {
+  const Icon = iconOf(hub.setup.settings.rooms.find((r) => r.name === room.name)?.icon);
   return (
     <a className="az-card room" href={`#/devices/${encodeURIComponent(room.name)}`}>
       <span className="room__head">
-        <strong>{room.name}</strong>
+        <strong>
+          <Icon size={15} aria-hidden /> {room.name}
+        </strong>
         <small>
           {room.devices.length} {room.devices.length === 1 ? 'device' : 'devices'}
         </small>
@@ -72,7 +81,7 @@ function RoomCard({ room }: { room: Room }) {
   );
 }
 
-function Talk({ hub }: { hub: Hub }) {
+export function Talk({ hub, plain }: { hub: Ready; plain?: boolean }) {
   const [text, setText] = useState('');
   const off = !hub.mind || hub.mind.state === 'off';
   const submit = (event: FormEvent) => {
@@ -82,7 +91,7 @@ function Talk({ hub }: { hub: Hub }) {
     setText('');
   };
   return (
-    <section className="az-card talk" aria-label="Talk to Homehub">
+    <section className={plain ? 'talk talk--plain' : 'az-card talk'} aria-label="Talk to Homehub">
       <p className="talk__say" aria-live="polite">
         <Sparkles size={16} aria-hidden />
         <span>{hub.say ?? hub.mind?.detail ?? 'Connecting to the house.'}</span>
@@ -107,11 +116,13 @@ function Talk({ hub }: { hub: Hub }) {
   );
 }
 
-export function HomePage({ hub, house, now }: { hub: Hub; house: HouseState; now: number }) {
+export function HomePage({ hub, now }: { hub: Ready; now: number }) {
+  const { house, setup } = hub;
+  const last = setup.runs[0];
   const all = rooms(house.devices);
   const questions = hub.activity.filter((a) => a.status === 'asked');
   const rest = hub.activity.filter((a) => a.status !== 'asked');
-  const unknown = house.devices.filter((d) => d.doubt);
+  const unknown = shown(house.devices).filter((d) => d.doubt);
   return (
     <>
       <h1 className="type-h1">{headline(house, all, questions.length)}</h1>
@@ -133,10 +144,27 @@ export function HomePage({ hub, house, now }: { hub: Hub; house: HouseState; now
             <h2 className="type-h2">The house</h2>
             <div className="rooms">
               {all.map((room) => (
-                <RoomCard key={room.name} room={room} />
+                <RoomCard key={room.name} hub={hub} room={room} />
               ))}
             </div>
           </section>
+          {setup.scenes.length > 0 && (
+            <section>
+              <h2 className="type-h2">Scenes</h2>
+              <div className="scenarios">
+                {setup.scenes.map((s) => (
+                  <Button
+                    key={s.id}
+                    variant="secondary"
+                    icon={iconOf(s.icon)}
+                    onClick={() => hub.send({ type: 'run-scene', id: s.id })}
+                  >
+                    {s.name}
+                  </Button>
+                ))}
+              </div>
+            </section>
+          )}
           {hub.scenarios.length > 0 && (
             <section>
               <h2 className="type-h2">Make something happen in the made-up home</h2>
@@ -172,12 +200,22 @@ export function HomePage({ hub, house, now }: { hub: Hub; house: HouseState; now
             )}
           </section>
           <section className="az-card panel">
+            <h2 className="type-h2">Automations</h2>
+            <p className="quiet">
+              {setup.automations.filter((a) => a.on).length} of {setup.automations.length} are on.
+              {last && ` Last run ${ago(last.at, now)}: ${last.because}.`}
+            </p>
+            <a className="more" href="#/automations">
+              See your automations
+            </a>
+          </section>
+          <section className="az-card panel">
             <h2 className="type-h2">What I can't see</h2>
             {unknown.length ? (
               <ul className="unseen">
                 {unknown.slice(0, 6).map((d) => (
                   <li key={d.id}>
-                    <strong>{d.name}</strong>
+                    <a href={`#/device/${d.id}`}>{d.name}</a>
                     <small>
                       {d.room ?? NO_ROOM} · {d.doubt && whyUnknown(d.doubt, d.heardAt, now)}
                     </small>

@@ -1,10 +1,35 @@
-import { Activity as ActivityIcon, House, LayoutGrid, Moon, Pause, Play, Sun, Unplug } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  Activity as ActivityIcon,
+  Bell,
+  ChartLine,
+  Clapperboard,
+  House,
+  LayoutDashboard,
+  LayoutGrid,
+  Moon,
+  Pause,
+  Play,
+  Settings as SettingsIcon,
+  Sun,
+  Unplug,
+  Workflow,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityPage } from './Activity.tsx';
+import { AddPage } from './Add.tsx';
+import { AutomationPage, AutomationsPage } from './Automations.tsx';
 import { Alert, Button, EmptyState, Sidebar, Topbar } from './azrty/ui.tsx';
+import { DashboardPage, DashboardsPage } from './Dashboards.tsx';
+import { DevicePage } from './Device.tsx';
 import { DevicesPage } from './Devices.tsx';
+import { HistoryPage } from './History.tsx';
 import { HomePage } from './Home.tsx';
-import { type Hub, useHub } from './hub.ts';
+import { type Hub, type Me, type Ready, useHub, whoAmI } from './hub.ts';
+import { Login } from './Login.tsx';
+import { iconOf } from './parts.tsx';
+import { ScenesPage } from './Scenes.tsx';
+import { SettingsPage } from './Settings.tsx';
+import { moment } from './words.ts';
 
 const read = () => location.hash.replace(/^#\/?/, '').split('/');
 
@@ -18,7 +43,7 @@ function useRoute() {
     addEventListener('hashchange', update);
     return () => removeEventListener('hashchange', update);
   }, []);
-  return { page: parts[0] ?? '', room: parts[1] ? decodeURIComponent(parts[1]) : null };
+  return { page: parts[0] ?? '', part: parts[1] ? decodeURIComponent(parts[1]) : null };
 }
 
 /** Ages such as "3 min ago" must move on even when nothing happens. */
@@ -40,9 +65,8 @@ function useTheme() {
   return { theme, flip: () => setTheme(theme === 'dark' ? 'light' : 'dark') };
 }
 
-function Notices({ hub }: { hub: Hub }) {
-  const links = Object.values(hub.house?.links ?? {});
-  const down = links.find((l) => !l.up);
+function Warnings({ hub }: { hub: Hub }) {
+  const down = Object.entries(hub.house?.links ?? {}).filter(([, l]) => !l.up);
   return (
     <div className="notices">
       {!hub.online && hub.house && (
@@ -50,14 +74,18 @@ function Notices({ hub }: { hub: Hub }) {
           What you see here may be old. I keep trying.
         </Alert>
       )}
-      {down && (
-        <Alert tone="bad" title="I lost the connection to your devices">
-          {down.detail ?? 'Their state is unknown until it is back.'}
+      {down.map(([id, link]) => (
+        <Alert
+          key={id}
+          tone="bad"
+          title={`I lost the connection to ${hub.setup?.connections.find((c) => c.id === id)?.name ?? 'your devices'}`}
+        >
+          {link.detail ?? 'The state of its devices is unknown until it is back.'}
         </Alert>
-      )}
+      ))}
       {hub.mind?.state === 'error' && (
         <Alert tone="warn" title="I can't think right now">
-          {hub.mind.detail}. You can still control everything yourself.
+          {hub.mind.detail}. Your automations keep running, and you can control everything yourself.
         </Alert>
       )}
       {hub.error && (
@@ -77,6 +105,46 @@ function Notices({ hub }: { hub: Hub }) {
   );
 }
 
+function Notices({ hub }: { hub: Ready }) {
+  const { notices } = hub.setup;
+  const unread = notices.filter((n) => !n.read).length;
+  return (
+    <div className="bell">
+      <button
+        type="button"
+        className="az-btn az-btn--ghost az-btn--sm"
+        popoverTarget="notices"
+        aria-label={unread ? `${unread} new messages` : 'Messages'}
+      >
+        <Bell size={14} aria-hidden />
+        {unread > 0 && <span className="az-nav__badge">{unread}</span>}
+      </button>
+      <div
+        id="notices"
+        popover="auto"
+        className="bell__list"
+        onToggle={(e) => e.newState === 'closed' && unread > 0 && hub.send({ type: 'read-notices' })}
+      >
+        <h2 className="type-h2">Messages</h2>
+        {notices.length ? (
+          <ul className="unseen">
+            {notices.slice(0, 20).map((n) => (
+              <li key={n.id}>
+                {n.read ? n.text : <strong>{n.text}</strong>}
+                <small>
+                  {moment(n.at)} · {n.from}
+                </small>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet">Your automations can tell you things here.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const MIND = {
   off: 'AI is off',
   watching: 'Watching',
@@ -85,38 +153,102 @@ const MIND = {
   error: 'AI has a problem',
 };
 
-export function App() {
-  const hub = useHub();
+const TITLES: Record<string, string> = {
+  '': 'Overview',
+  dashboards: 'Dashboards',
+  devices: 'Devices',
+  device: 'Devices',
+  add: 'Add a device',
+  automations: 'Automations',
+  automation: 'Automations',
+  scenes: 'Scenes',
+  history: 'History',
+  activity: 'Activity',
+  settings: 'Settings',
+};
+/** The menu item a page belongs to. */
+const UNDER: Record<string, string> = { device: 'devices', add: 'devices', automation: 'automations' };
+
+function Page({ hub, page, part, now }: { hub: Ready; page: string; part: string | null; now: number }) {
+  switch (page) {
+    case 'dashboards':
+      return <DashboardsPage hub={hub} />;
+    case 'dashboard':
+      return <DashboardPage key={part} hub={hub} id={part ?? ''} />;
+    case 'devices':
+      return <DevicesPage key={part} hub={hub} room={part} now={now} />;
+    case 'device':
+      return <DevicePage key={part} hub={hub} id={part ?? ''} now={now} />;
+    case 'add':
+      return <AddPage hub={hub} />;
+    case 'automations':
+      return <AutomationsPage hub={hub} part={part} />;
+    case 'automation':
+      return <AutomationPage hub={hub} id={part ?? ''} />;
+    case 'scenes':
+      return <ScenesPage hub={hub} />;
+    case 'history':
+      return <HistoryPage hub={hub} />;
+    case 'activity':
+      return <ActivityPage hub={hub} />;
+    case 'settings':
+      return <SettingsPage hub={hub} part={part} />;
+    default:
+      return <HomePage hub={hub} now={now} />;
+  }
+}
+
+function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
+  const hub = useHub(onLoggedOut);
   const now = useNow();
-  const { page, room } = useRoute();
+  const { page, part } = useRoute();
   const { theme, flip } = useTheme();
-  const { house, mind } = hub;
+  const { house, mind, setup } = hub;
   const questions = hub.activity.filter((a) => a.status === 'asked').length;
-  const readOnly = house && Object.values(house.links).every((l) => !l.canAct);
+  const links = Object.values(house?.links ?? {});
+  const live = hub.online && links.length > 0 && links.every((l) => l.up);
+  const board = page === 'dashboard' ? setup?.dashboards.find((d) => d.id === part) : undefined;
   const crumbs =
-    page === 'devices' ? ['Devices', ...(room ? [room] : [])] : page === 'activity' ? ['Activity'] : ['Home'];
-  const live = hub.online && house && Object.values(house.links).every((l) => l.up);
+    page === 'dashboard'
+      ? ['Dashboards', board?.title ?? '']
+      : page === 'devices' && part
+        ? ['Devices', part]
+        : page === 'device'
+          ? ['Devices', house?.devices.find((d) => d.id === part)?.name ?? '']
+          : [TITLES[page] ?? 'Overview'];
+  const active =
+    page === 'dashboard' ? `#/dashboard/${part}` : `#/${UNDER[page] ?? (page in TITLES ? page : '')}`;
 
   return (
     <div className="shell">
       <Sidebar
         brand={
           <a className="brand" href="#/">
-            <House size={20} aria-hidden /> Homehub
+            <House size={20} aria-hidden /> {setup?.settings.home.name ?? 'Homehub'}
           </a>
         }
-        active={page === 'devices' ? '#/devices' : page === 'activity' ? '#/activity' : '#/'}
+        active={active}
         items={[
-          { href: '#/', label: 'Home', icon: House, badge: questions },
+          { href: '#/', label: 'Overview', icon: House, badge: questions },
+          ...(setup?.dashboards ?? []).map((d) => ({
+            href: `#/dashboard/${d.id}`,
+            label: d.title,
+            icon: iconOf(d.icon, LayoutDashboard),
+          })),
+          { href: '#/dashboards', label: 'Dashboards', icon: LayoutDashboard },
           { href: '#/devices', label: 'Devices', icon: LayoutGrid },
+          { href: '#/automations', label: 'Automations', icon: Workflow },
+          { href: '#/scenes', label: 'Scenes', icon: Clapperboard },
+          { href: '#/history', label: 'History', icon: ChartLine },
           { href: '#/activity', label: 'Activity', icon: ActivityIcon },
+          { href: '#/settings', label: 'Settings', icon: SettingsIcon },
         ]}
         foot={
           <p className="foot">
-            {hub.scenarios.length > 0
+            {setup?.system.madeUp
               ? 'This is a made-up home.'
-              : readOnly
-                ? 'Reading only. I change nothing.'
+              : links.length > 0 && links.every((l) => !l.canAct)
+                ? 'Only watching. I change nothing.'
                 : null}
           </p>
         }
@@ -140,6 +272,7 @@ export function App() {
               {mind.state === 'paused' ? 'Resume' : 'Pause'}
             </Button>
           )}
+          {house && setup && <Notices hub={{ ...hub, house, setup }} />}
           <Button
             size="sm"
             variant="ghost"
@@ -149,22 +282,41 @@ export function App() {
           />
         </Topbar>
         <main>
-          <Notices hub={hub} />
-          {!house ? (
+          <Warnings hub={hub} />
+          {house && setup ? (
+            <Page hub={{ ...hub, house, setup }} page={page} part={part} now={now} />
+          ) : (
             <EmptyState
               icon={Unplug}
               title={hub.online ? 'Looking at the house' : 'Connecting to Homehub'}
               text="This takes a moment. If it stays like this, check that the hub is running."
             />
-          ) : page === 'devices' ? (
-            <DevicesPage hub={hub} room={room} now={now} />
-          ) : page === 'activity' ? (
-            <ActivityPage hub={hub} />
-          ) : (
-            <HomePage hub={hub} house={house} now={now} />
           )}
         </main>
       </div>
     </div>
   );
+}
+
+export function App() {
+  const [who, setWho] = useState<{ me: Me | null; firstTime: boolean } | null>(null);
+  const check = useCallback(() => {
+    whoAmI().then(setWho, () => setTimeout(check, 2000));
+  }, []);
+  useEffect(check, [check]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = localStorage.getItem('theme') ?? 'dark';
+  }, []);
+  if (!who)
+    return (
+      <main className="login">
+        <EmptyState
+          icon={Unplug}
+          title="Connecting to Homehub"
+          text="If it stays like this, check that the hub is running."
+        />
+      </main>
+    );
+  if (!who.me) return <Login firstTime={who.firstTime} onIn={(me) => setWho({ me, firstTime: false })} />;
+  return <Shell onLoggedOut={check} />;
 }

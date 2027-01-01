@@ -14,8 +14,8 @@ import {
 } from 'lucide-react';
 import type { Activity, ActivityStatus } from '../../hub/src/types.ts';
 import { Badge, Button, EmptyState } from './azrty/ui.tsx';
-import type { ClientRequest, Hub } from './hub.ts';
-import { clock, STATUS } from './words.ts';
+import type { ClientRequest, Ready } from './hub.ts';
+import { clock, moment, STATUS } from './words.ts';
 
 const ICONS: Record<ActivityStatus, LucideIcon> = {
   seen: Hand,
@@ -64,7 +64,7 @@ export function ActivityList({
         const status = STATUS[item.status];
         return (
           <li key={item.id}>
-            <time dateTime={item.at}>{clock(item.at)}</time>
+            <time dateTime={item.at}>{moment(item.at)}</time>
             <div className="activity__body">
               <strong>{item.did}</strong>
               <p>{item.why}</p>
@@ -94,7 +94,7 @@ export function ActivityList({
   );
 }
 
-export function ActivityPage({ hub }: { hub: Hub }) {
+export function ActivityPage({ hub }: { hub: Ready }) {
   return (
     <>
       <h1 className="type-h1">Activity</h1>

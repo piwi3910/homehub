@@ -1,4 +1,5 @@
-import { splitByRoom } from '../../hub/src/rooms.ts';
+import { isLight } from '../../hub/src/kinds.ts';
+import { shown, splitByRoom } from '../../hub/src/rooms.ts';
 import type { ActivityStatus, Device, Doubt, Kind, Point } from '../../hub/src/types.ts';
 
 /** Shown wherever a value is not known. Never a zero, and never the last known value as if it were current. */
@@ -7,6 +8,11 @@ export const UNKNOWN = '—';
 export const NO_ROOM = 'No room set';
 
 const MINUTE = 60_000;
+/** Points that are only on or off. Their history is steps, never an average. */
+export const isStep = ({ kind, state }: Point) =>
+  ['light', 'switch', 'fan', 'contact', 'motion', 'leak', 'lock', 'media'].includes(kind) ||
+  typeof (state.on ?? state.active ?? state.locked) === 'boolean';
+
 export function ago(iso: string | null, now: number): string {
   if (!iso) return 'never';
   const minutes = Math.floor((now - Date.parse(iso)) / MINUTE);
@@ -15,6 +21,18 @@ export function ago(iso: string | null, now: number): string {
   if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ago`;
   return `${Math.floor(minutes / 1440)} days ago`;
 }
+
+/** With the day, unless it is today. */
+export const moment = (iso: string) =>
+  new Date(iso).toDateString() === new Date().toDateString()
+    ? clock(iso)
+    : new Date(iso).toLocaleString([], {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
 
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -41,12 +59,22 @@ const tidy = (value: string) => {
 
 /** What a point says, in a few words. */
 export function reading(point: Point, device: Pick<Device, 'doubt'>): string {
-  const { on, level, locked, active, value, current, target } = point.state;
+  const { on, level, locked, active, value, current, target, playing } = point.state;
   if (device.doubt || !point.known) return UNKNOWN;
   switch (point.kind) {
     case 'light':
       if (on === undefined) return UNKNOWN;
       return on ? (level === undefined ? 'On' : `On, ${level}%`) : 'Off';
+    case 'fan':
+      return on ? (level === undefined ? 'On' : `On, ${level}%`) : 'Off';
+    case 'button':
+      return value ? `Last press: ${String(value).replaceAll('_', ' ')}` : 'No press yet';
+    case 'media':
+      return playing === undefined
+        ? tidy(String(value ?? UNKNOWN))
+        : playing
+          ? 'Playing'
+          : tidy(String(value ?? 'Not playing'));
     case 'lock':
       return locked === undefined ? UNKNOWN : locked ? 'Locked' : 'Unlocked';
     case 'cover':
@@ -90,6 +118,7 @@ const ORDER: Kind[] = [
   'climate',
   'cover',
   'media',
+  'fan',
   'contact',
   'motion',
   'temperature',
@@ -98,12 +127,15 @@ const ORDER: Kind[] = [
   'switch',
   'valve',
   'power',
+  'button',
   'battery',
   'other',
 ];
 /** The points worth showing first. The rest are counted, not hidden without a word. */
 export function mainPoints(device: Device, most = 3): { shown: Point[]; more: number } {
-  const sorted = [...device.points].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+  const sorted = device.points
+    .filter((p) => !p.hidden)
+    .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
   const shown = sorted.slice(0, most);
   return { shown, more: sorted.length - shown.length };
 }
@@ -120,7 +152,7 @@ export interface Room {
 }
 
 export function rooms(devices: Device[]): Room[] {
-  const byName = Map.groupBy(splitByRoom(devices), (d) => d.room ?? NO_ROOM);
+  const byName = Map.groupBy(splitByRoom(shown(devices)), (d) => d.room ?? NO_ROOM);
   return [...byName]
     .map(([name, inside]) => {
       const points = inside.flatMap((device) => device.points.map((point) => ({ device, point })));
@@ -129,7 +161,7 @@ export function rooms(devices: Device[]): Room[] {
       const lights = [
         ...new Map(
           live
-            .filter(({ point }) => point.kind === 'light' || point.powers)
+            .filter(({ point }) => isLight(point))
             .map((l) => [l.point.powers ?? `${l.device.id}/${l.point.ref}`, l]),
         ).values(),
       ];
