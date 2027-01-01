@@ -9,5 +9,15 @@
   },
   "formatter": {
     "enabled": false
+  },
+  "linter": {
+    "rules": {
+      "suspicious": {
+        "useIterableCallbackReturn": "off"
+      },
+      "style": {
+        "noDescendingSpecificity": "off"
+      }
+    }
   }
 }

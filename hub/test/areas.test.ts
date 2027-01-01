@@ -28,6 +28,10 @@ function thing(ref: string, kind: Kind, state: Record<string, Value>, extra: Par
     heardAt: null,
     doubt: null,
     canAct: true,
+    aiMayAct: true,
+    sourceName: 'thing',
+    virtual: false,
+    hidden: false,
     points: [{ ref, kind, name: ref, state, known: true, changedAt }],
     ...extra,
   };

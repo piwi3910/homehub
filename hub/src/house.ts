@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isNamed, type Settings } from './areas.ts';
+import type { Mode } from './config.ts';
 import { doubtAbout, learnGap, type Rhythm } from './freshness.ts';
 import type {
   AdapterMessage,
@@ -29,7 +30,9 @@ export type HouseEvent =
 
 const sameState = (a: Point, b: Point) =>
   a.known === b.known &&
-  Object.keys({ ...a.state, ...b.state }).every((key) => a.state[key] === b.state[key]);
+  Object.keys({ ...a.state, ...b.state }).every((key) => a.state[key] === b.state[key]) &&
+  // The same button pressed twice is two presses.
+  (a.kind !== 'button' || a.changedAt === b.changedAt);
 
 /** The one live picture of the whole house. */
 export class House {
@@ -38,6 +41,7 @@ export class House {
   private byConnection = new Map<string, string>();
   private doubts = new Map<string, Doubt | null>();
   private links: HouseState['links'] = {};
+  private said = new Map<string, Surroundings>();
   private surroundings: Surroundings = { people: [], sun: null, weather: null };
 
   constructor(saved: DeviceRecord[] = [], settings?: Settings) {
@@ -45,8 +49,28 @@ export class House {
     for (const record of saved) this.keep(record);
   }
 
-  addLink(adapter: string, canAct: boolean) {
-    this.links[adapter] = { up: false, canAct };
+  use(settings: Settings) {
+    this.settings = settings;
+  }
+
+  addLink(adapter: string, mode: Mode) {
+    this.links[adapter] = { up: false, canAct: mode !== 'watch', aiMayAct: mode === 'all' };
+  }
+
+  /** Forgets a connection and its devices. Returns the ids of the devices. */
+  removeLink(adapter: string): string[] {
+    delete this.links[adapter];
+    const ids = [...this.records.values()].filter((r) => r.connection.adapter === adapter).map((r) => r.id);
+    for (const id of ids) this.forget(id);
+    return ids;
+  }
+
+  forget(id: string) {
+    const record = this.records.get(id);
+    if (!record) return;
+    this.records.delete(id);
+    this.doubts.delete(id);
+    this.byConnection.delete(`${record.connection.adapter} ${record.connection.ref}`);
   }
 
   /** Takes in a message. Returns what changed in the house and which records to save. */
@@ -56,7 +80,7 @@ export class House {
     switch (message.type) {
       case 'link': {
         const link = this.links[adapter];
-        if (link) this.links[adapter] = { canAct: link.canAct, up: message.up, detail: message.detail };
+        if (link) this.links[adapter] = { ...link, up: message.up, detail: message.detail };
         break;
       }
       case 'devices':
@@ -86,15 +110,18 @@ export class House {
         }
         break;
       }
+      case 'pairing':
+        break;
       case 'surroundings': {
         const old = this.surroundings;
-        this.surroundings = message.surroundings;
-        for (const person of message.surroundings.people) {
+        this.said.set(adapter, message.surroundings);
+        this.surroundings = this.combined();
+        for (const person of this.surroundings.people) {
           const before = old.people.find((p) => p.ref === person.ref);
           if (before && before.home !== person.home)
             events.push({ type: 'person', person, before: before.home });
         }
-        const { sun } = message.surroundings;
+        const { sun } = this.surroundings;
         if (sun && old.sun && sun !== old.sun) events.push({ type: 'sun', sun });
       }
     }
@@ -126,6 +153,16 @@ export class House {
       devices: [...this.records.values()]
         .map((record) => this.view(record, now))
         .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+
+  /** Several connections may each know some people, and the sun and the weather. */
+  private combined(): Surroundings {
+    const all = [...this.said.values()];
+    return {
+      people: all.flatMap((s) => s.people),
+      sun: all.find((s) => s.sun)?.sun ?? null,
+      weather: all.find((s) => s.weather)?.weather ?? null,
     };
   }
 
@@ -168,13 +205,18 @@ export class House {
     const named = (name: string) => isNamed(name, { connection }, point);
     const given = Object.entries(this.settings?.names ?? {}).find(([name]) => named(name))?.[1];
     const powers = this.powers(connection, point);
-    const suggestOnly = this.settings?.areas.some((a) => a.suggestOnly.some(named));
+    const policy =
+      Object.entries(this.settings?.ai.policies ?? {}).find(([name]) => named(name))?.[1] ??
+      (this.settings?.areas.some((a) => a.suggestOnly.some(named)) ? 'ask' : undefined);
+    const room = given?.room && this.roomNow(given.room);
+    const hidden = this.settings?.hiddenPoints.some(named);
     const marked = {
       ...point,
-      ...(given && { name: given.name }),
-      ...(given?.room && { room: given.room }),
+      ...(given && { name: given.name, sourceName: point.name }),
+      ...(room && { room }),
       ...(powers && { powers }),
-      ...(suggestOnly && { suggestOnly }),
+      ...(policy && { policy }),
+      ...(hidden && { hidden }),
     };
     if (!powers || !point.known) return marked;
     // A light with several buttons is on when any of them is.
@@ -189,19 +231,30 @@ export class House {
     return { ...marked, state: { ...point.state, on: buttons.some((p) => p.state.on === true) }, changedAt };
   }
 
+  /** Rooms can be renamed, while devices and other systems keep using the old name. */
+  private roomNow(name: string): string {
+    return this.settings?.rooms.find((r) => r.was.includes(name))?.name ?? name;
+  }
+
   private view({ id, connection, report, rhythm, gone }: DeviceRecord, now: number): Device {
     const link = this.links[connection.adapter];
     const points = this.settings ? report.points.map((p) => this.mark(connection, p)) : report.points;
     const [only, ...others] = points.filter((p) => p.kind === 'light' || p.kind === 'switch');
     const given = this.settings && report.points.find((p) => p.ref === only?.ref)?.name !== only?.name;
+    const own = this.settings?.devices[id];
+    const room = own?.room === undefined ? report.room : own.room;
     return {
       id,
       connection,
-      name: only && given && others.length === 0 ? only.name : report.name,
-      room: report.room,
+      name: own?.name ?? (only && given && others.length === 0 ? only.name : report.name),
+      sourceName: report.name,
+      room: room && this.roomNow(room),
       heardAt: report.heardAt,
       points,
+      virtual: report.virtual ?? false,
+      hidden: own?.hidden ?? false,
       canAct: link?.canAct ?? false,
+      aiMayAct: link?.aiMayAct ?? false,
       doubt: doubtAbout({ ...report, linkUp: link?.up ?? false, gone, rhythm, now }),
     };
   }

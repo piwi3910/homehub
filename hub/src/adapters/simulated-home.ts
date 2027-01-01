@@ -1,5 +1,14 @@
 import { Settings } from '../areas.ts';
-import type { AdapterMessage, Change, DeviceReport, Kind, Point, Surroundings, Value } from '../types.ts';
+import type {
+  AdapterMessage,
+  Change,
+  DeviceReport,
+  Kind,
+  Pairing,
+  Point,
+  Surroundings,
+  Value,
+} from '../types.ts';
 import type { Adapter } from './adapter.ts';
 
 const DAY = 86_400_000;
@@ -33,6 +42,14 @@ const HOME: Spec[] = [
       ['battery', 'battery', { value: 84 }, '%'],
     ],
   ],
+  [
+    'living-tv',
+    'Television',
+    'Living room',
+    [['player', 'media', { value: 'idle', playing: false, volume: 25 }]],
+  ],
+  ['living-blind', 'Blind', 'Living room', [['cover', 'cover', { level: 100 }]]],
+  ['living-remote', 'Remote', 'Living room', [['action', 'button', {}]]],
   ['living-wall', 'Wall switch', 'Living room', [['switch', 'switch', { on: false }]]],
   ['kitchen-light', 'Worktop light', 'Kitchen', [['light', 'light', { on: true, level: 80 }]]],
   ['kitchen-leak', 'Sink leak sensor', 'Kitchen', [['leak', 'leak', { active: false }]], 96],
@@ -70,6 +87,10 @@ const HOME: Spec[] = [
 ];
 
 export const SIMULATED_SETTINGS = Settings.parse({
+  rooms: ['Living room', 'Kitchen', 'Bedroom', 'Bathroom', 'Hallway', 'Garage'].map((name, i) => ({
+    name,
+    icon: ['sofa', 'cooking-pot', 'bed', 'bath', 'door-open', 'car'][i] ?? 'house',
+  })),
   // One light with a button in each room.
   lightSwitches: { 'living-wall/switch': 'Wall lights', 'hall-wall/switch': 'Wall lights' },
   names: { 'hall-wall/switch': { name: 'Wall lights', room: 'Living room' } },
@@ -84,6 +105,26 @@ export const SIMULATED_SETTINGS = Settings.parse({
   ],
 });
 
+const CAN: Record<string, Point['can']> = {
+  'living-lamp/light': { kelvin: [2200, 6500], color: true },
+  'bedroom-light/light': { kelvin: [2200, 4000] },
+  'living-heat/heat': { modes: ['heat', 'off'] },
+  'bedroom-heat/heat': { modes: ['heat', 'off'] },
+};
+/** What turns up when someone opens the made-up home for new devices. */
+const NEW: Spec[] = [
+  [
+    'new-plug',
+    'Smart plug',
+    null,
+    [
+      ['plug', 'switch', { on: false }],
+      ['power', 'power', { value: 0 }, 'W'],
+    ],
+  ],
+  ['new-lamp', 'Table lamp', null, [['light', 'light', { on: true, level: 60 }]]],
+];
+
 const NAMES: Partial<Record<Kind, string>> = { climate: 'Heating', contact: 'Opening', switch: 'Power' };
 const named = (kind: Kind) => NAMES[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
 
@@ -94,6 +135,7 @@ export interface SimulatedHome extends Adapter {
   set(ref: string, point: string, change: Record<string, Value>, changedBy?: 'automation'): void;
   isOn(ref: string): boolean;
   execute(command: { ref: string; point: string; set: Change }): Promise<void>;
+  pair(seconds: number): Promise<void>;
 }
 
 /** A home to try control on, so nothing real is touched while Homehub learns to act. */
@@ -101,27 +143,29 @@ export function simulatedHome(): SimulatedHome {
   let report: (message: AdapterMessage) => void = () => {};
   let timer: NodeJS.Timeout | undefined;
   const start = Date.now();
-  const devices = new Map<string, DeviceReport>(
-    HOME.map(([ref, name, room, points, silentForDays]) => [
+  let pairTimers: NodeJS.Timeout[] = [];
+  let joined: Pairing['found'] = [];
+  const make = ([ref, name, room, points, silentForDays]: Spec): [string, DeviceReport] => [
+    ref,
+    {
       ref,
-      {
-        ref,
-        name,
-        room,
-        heardAt: new Date(start - (silentForDays ?? 0) * DAY).toISOString(),
-        noticesLoss: false,
-        points: points.map(([pointRef, kind, state, unit]): Point => ({
-          ref: pointRef,
-          kind,
-          name: named(kind),
-          unit,
-          state,
-          known: true,
-          changedAt: new Date(start - (silentForDays ?? 0) * DAY).toISOString(),
-        })),
-      },
-    ]),
-  );
+      name,
+      room,
+      heardAt: new Date(start - (silentForDays ?? 0) * DAY).toISOString(),
+      noticesLoss: false,
+      points: points.map(([pointRef, kind, state, unit]): Point => ({
+        ref: pointRef,
+        kind,
+        name: named(kind),
+        unit,
+        ...(CAN[`${ref}/${pointRef}`] && { can: CAN[`${ref}/${pointRef}`] }),
+        state,
+        known: true,
+        changedAt: new Date(start - (silentForDays ?? 0) * DAY).toISOString(),
+      })),
+    },
+  ];
+  const devices = new Map<string, DeviceReport>(HOME.map(make));
   const silent = new Set(HOME.filter((d) => d[4]).map((d) => d[0]));
   let surroundings: Surroundings = {
     people: [
@@ -181,6 +225,10 @@ export function simulatedHome(): SimulatedHome {
       label: 'Someone walks into the living room',
       run: () => set('living-sensor', 'motion', { active: true }),
     },
+    remote: {
+      label: 'Press the remote',
+      run: () => set('living-remote', 'action', { value: 'single' }),
+    },
     unlocked: {
       label: 'Front door is left unlocked',
       run: () => set('hall-lock', 'lock', { locked: false }),
@@ -226,10 +274,40 @@ export function simulatedHome(): SimulatedHome {
     async execute({ ref, point, set: change }) {
       if (silent.has(ref)) throw new Error('The device did not answer');
       const isLight = devices.get(ref)?.points.find((p) => p.ref === point)?.kind === 'light';
-      const lit = isLight && change.level !== undefined ? { on: change.level > 0 } : {};
+      const lit =
+        isLight && change.on === undefined ? { on: change.level === undefined || change.level > 0 } : {};
       set(ref, point, { ...lit, ...change });
     },
+    async pair(seconds) {
+      for (const t of pairTimers) clearTimeout(t);
+      pairTimers = [];
+      const next = NEW.find(([ref]) => !devices.has(ref));
+      const until = new Date(Date.now() + seconds * 1000).toISOString();
+      if (seconds) joined = [];
+      // What just joined stays on the screen after the search ends, because it still needs a name and a room.
+      report({ type: 'pairing', pairing: { until: seconds ? until : null, found: joined } });
+      if (!seconds) return;
+      const close = () => report({ type: 'pairing', pairing: { until: null, found: joined } });
+      pairTimers.push(setTimeout(close, seconds * 1000));
+      if (!next) return;
+      const [ref, name] = next;
+      const say = (stage: 'joining' | 'ready') => {
+        joined = [{ ref, name, stage }];
+        report({ type: 'pairing', pairing: { until, found: joined } });
+      };
+      pairTimers.push(
+        setTimeout(() => say('joining'), 1500),
+        setTimeout(() => {
+          const [, device] = make(next);
+          devices.set(ref, { ...device, heardAt: new Date().toISOString() });
+          report({ type: 'devices', devices: [...devices.values()] });
+          report({ type: 'present', refs: [...devices.keys()] });
+          say('ready');
+        }, 3500),
+      );
+    },
     async stop() {
+      for (const t of pairTimers) clearTimeout(t);
       clearInterval(timer);
     },
   };

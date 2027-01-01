@@ -1,20 +1,13 @@
-import { EMPTY_MINUTES } from './areas.ts';
-import type { Activity, Change, Device, HouseState, Kind, Point } from './types.ts';
+import { EMPTY_MINUTES, Settings } from './areas.ts';
+import { alone, isLight, SETTABLE } from './kinds.ts';
+import type { Activity, Change, Device, HouseState, Point } from './types.ts';
 
 const MINUTE = 60_000;
-export const HANDS_OFF_MS = 120 * MINUTE;
 const FLAP_WINDOW_MS = 10 * MINUTE;
 const FLAP_LIMIT = 2;
 const UNDO_WINDOW_MS = 7 * 24 * 60 * MINUTE;
 const UNDO_LIMIT = 2;
-export const TARGET_LIMITS = { min: 17, max: 23 };
-
-/**
- * What the AI may change by itself. Everything not listed must ask, including plain switches,
- * because Homehub cannot tell whether a plug powers a lamp or a freezer.
- */
-const ALONE: ReadonlySet<Kind> = new Set(['light', 'cover', 'media', 'climate']);
-
+const USUAL = Settings.parse({}).ai;
 /**
  * Whether a change goes back by itself when its time is up. What needs a yes never moves by itself, so a
  * closed garage door stays closed. What was switched off stays off.
@@ -25,20 +18,7 @@ export const endsByItself = (point: Point, set: Change, rest: Change) =>
   // A timer never leaves someone in the dark. The AI turns lights off when nobody is there.
   !(isLight(point) && (turnsOff(set) || turnsOff(rest)));
 
-export const isLight = (point: Point) => point.kind === 'light' || point.powers !== undefined;
 const turnsOff = (set: Change) => set.on === false || set.level === 0;
-const alone = (point: Point) => !point.suggestOnly && (ALONE.has(point.kind) || isLight(point));
-
-/** Which changes make sense for each kind. */
-const SETTABLE: Partial<Record<Kind, (keyof Change)[]>> = {
-  light: ['on', 'level'],
-  switch: ['on'],
-  climate: ['target'],
-  cover: ['level'],
-  garage: ['level'],
-  lock: ['locked'],
-};
-
 export interface Proposal {
   device: Device;
   point: Point;
@@ -57,6 +37,10 @@ export function possible({ device, point, set }: Proposal): string | null {
   if (set.level !== undefined && !(set.level >= 0 && set.level <= 100)) return 'Levels go from 0 to 100';
   if (set.target !== undefined && !(set.target >= 5 && set.target <= 30))
     return 'That temperature is out of range';
+  if (set.mode !== undefined && !point.can?.modes?.includes(set.mode))
+    return `${device.name} has no mode ${set.mode}`;
+  if (set.kelvin !== undefined && !point.can?.kelvin) return `${device.name} has one colour temperature`;
+  if (set.color !== undefined && !point.can?.color) return `${device.name} cannot change colour`;
   if (!device.canAct) return `Homehub may only read ${device.name}`;
   if (device.doubt || !point.known) return `The state of ${device.name} is unknown`;
   return null;
@@ -75,11 +59,12 @@ export function judge(
     requested: boolean;
     /** Minutes the light's area has been empty, null when that is unknown. Left out when it has no area. */
     emptyFor?: number | null;
+    limits?: Settings['ai'];
     now: number;
   },
 ): Verdict {
   const { device, point, set } = proposal;
-  const { now } = context;
+  const { now, limits = USUAL } = context;
   if (context.paused) return no('You paused the AI');
   const impossible = possible(proposal);
   if (impossible) return no(impossible);
@@ -91,9 +76,10 @@ export function judge(
     (context.emptyFor ?? 0) < EMPTY_MINUTES
   )
     return no(`Lights go off only after the room has been empty for ${EMPTY_MINUTES} minutes`);
+  if (point.policy === 'never') return no(`You told me to leave ${device.name} alone`);
   if (!alone(point)) return ask(`I always ask before I change ${device.name}`);
-  if (set.target !== undefined && (set.target < TARGET_LIMITS.min || set.target > TARGET_LIMITS.max))
-    return no(`Heating stays between ${TARGET_LIMITS.min} and ${TARGET_LIMITS.max} °C`);
+  if (set.target !== undefined && (set.target < limits.heatingFrom || set.target > limits.heatingTo))
+    return no(`Heating stays between ${limits.heatingFrom} and ${limits.heatingTo} °C`);
 
   const same = context.activity.filter(
     (a) =>
@@ -102,8 +88,10 @@ export function judge(
   const within = (a: Activity, ms: number) => now - Date.parse(a.at) < ms;
   if (!context.requested) {
     const touched = context.byHand.get(pointKey(device.id, point.ref));
-    if (touched !== undefined && now - touched < HANDS_OFF_MS)
-      return no(`You changed ${device.name} yourself, so I leave it alone for two hours`);
+    if (touched !== undefined && now - touched < limits.handsOffMinutes * MINUTE)
+      return no(
+        `You changed ${device.name} yourself, so I leave it alone for ${duration(limits.handsOffMinutes)}`,
+      );
     const undone = same.filter((a) => a.status === 'undone' && within(a, UNDO_WINDOW_MS));
     if (undone.length >= UNDO_LIMIT) return ask('You undid this twice in the past week');
   }
@@ -113,6 +101,13 @@ export function judge(
   if (recent.length >= FLAP_LIMIT) return no(`I already changed ${device.name} twice in ten minutes`);
   return { verdict: 'do' };
 }
+
+export const duration = (minutes: number) =>
+  minutes === 120
+    ? 'two hours'
+    : minutes % 60 === 0 && minutes > 0
+      ? `${minutes / 60} ${minutes === 60 ? 'hour' : 'hours'}`
+      : `${minutes} minutes`;
 
 export const pointKey = (deviceId: string, point: string) => `${deviceId}/${point}`;
 

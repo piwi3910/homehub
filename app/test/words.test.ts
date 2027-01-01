@@ -21,6 +21,10 @@ const device = (points: Point[], extra: Partial<Device> = {}): Device => ({
   points,
   doubt: null,
   canAct: false,
+  aiMayAct: false,
+  sourceName: 'Thing',
+  virtual: false,
+  hidden: false,
   ...extra,
 });
 const fine = { doubt: null };

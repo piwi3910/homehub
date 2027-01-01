@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { endsByItself, judge } from '../src/guard.ts';
-import type { Activity, Change, Device, HouseState, Kind, Value } from '../src/types.ts';
+import type { Activity, Change, Device, HouseState, Kind, Policy, Value } from '../src/types.ts';
 
 const NOW = Date.parse('2026-01-10T12:00:00Z');
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -15,6 +15,10 @@ function device(kind: Kind, state: Record<string, Value>, extra: Partial<Device>
     heardAt: ago(1),
     doubt: null,
     canAct: true,
+    aiMayAct: true,
+    sourceName: 'thing',
+    virtual: false,
+    hidden: false,
     points: [{ ref: 'p', kind, name: 'P', state, known: true, changedAt: ago(1) }],
     ...extra,
   };
@@ -100,9 +104,12 @@ describe('the guard', () => {
     expect(verdict(plug, { on: true })).toBe('ask');
     const marked = { ...plug, points: [{ ...point, powers: 'Wall lights' }] };
     expect(verdict(marked, { on: true })).toBe('do');
-    expect(verdict({ ...plug, points: [{ ...point, powers: 'X', suggestOnly: true }] }, { on: true })).toBe(
-      'ask',
-    );
+    const may = (policy: Policy, kind: Kind, set: Change) =>
+      verdict({ ...plug, points: [{ ...point, kind, policy }] }, set);
+    expect(may('ask', 'light', { on: true })).toBe('ask');
+    expect(may('never', 'light', { on: true })).toBe('no');
+    expect(may('alone', 'switch', { on: true })).toBe('do');
+    expect(may('alone', 'lock', { locked: false })).toBe('ask');
   });
 
   it.each<[number | null | undefined, boolean, string]>([

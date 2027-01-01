@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { localModel } from '../src/local-model.ts';
 
 const look = { text: 'HOUSE made up', handles: new Map() };
-const decision = { saw: 'All is well', actions: [], walk_in: [], say: null, look_again_minutes: null };
+const decision = {
+  saw: 'All is well',
+  actions: [],
+  walk_in: [],
+  say: null,
+  later: null,
+  look_again_minutes: null,
+};
 const reply = (content: string | null, finish_reason = 'stop') =>
   JSON.stringify({ choices: [{ message: { content }, finish_reason }] });
 

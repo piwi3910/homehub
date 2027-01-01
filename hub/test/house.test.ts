@@ -21,7 +21,7 @@ const leak = (heardAt: string | null, extra: Partial<DeviceReport> = {}): Device
 
 function houseWith(report: DeviceReport, now = T0) {
   const house = new House();
-  house.addLink('a', false);
+  house.addLink('a', 'watch');
   house.apply('a', { type: 'link', up: true }, now);
   const { touched } = house.apply('a', { type: 'devices', devices: [report] }, now);
   return { house, record: touched[0] as DeviceRecord };
@@ -64,7 +64,7 @@ describe('what the house knows', () => {
   it('keeps the identity and the last sign of life across a restart', () => {
     const { record } = houseWith(leak(iso(T0)));
     const again = new House([record]);
-    again.addLink('a', false);
+    again.addLink('a', 'watch');
     again.apply('a', { type: 'link', up: true }, T0);
     again.apply('a', { type: 'devices', devices: [leak(null)] }, T0);
     expect(again.snapshot(T0).devices).toMatchObject([{ id: record.id, heardAt: iso(T0), doubt: null }]);
