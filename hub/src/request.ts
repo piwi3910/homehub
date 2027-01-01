@@ -96,6 +96,11 @@ const OwnerRequests = [
     /** Without an id it is a new connection. Without a secret the old one stays. */
     connection: Connection.partial({ id: true }),
   }),
+  /** Tries a service out without keeping it, and without a way to change anything. */
+  t('test-connection', { connection: Connection.partial({ id: true }) }),
+  t('turn-connection', { id, on: z.boolean() }),
+  t('reconnect', { id }),
+  t('carried-services', {}),
   t('remove-connection', { id }),
   t('look-around', {}),
   t('pair', { connection: id, seconds: z.number().int().min(0).max(254) }),

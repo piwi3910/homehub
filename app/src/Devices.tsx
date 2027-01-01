@@ -32,7 +32,7 @@ export function Readings({ device, hub }: { device: Device; hub: Ready }) {
   );
 }
 
-function MainIcon({ device }: { device: Device }) {
+export function MainIcon({ device }: { device: Device }) {
   const [point] = mainPoints(device, 1).shown;
   return point && !device.doubt ? (
     <Chip icon={iconFor(point)} hue={hueOf(point, device)} />

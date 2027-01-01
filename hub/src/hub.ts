@@ -441,7 +441,7 @@ export async function startHub({
   }
 
   function checkSettings() {
-    const links = Object.values(house.snapshot().links);
+    const links = Object.values(house.snapshot().links).filter((l) => !l.off);
     if (settingsChecked || !links.length || !links.every((l) => l.up)) return;
     settingsChecked = true;
     const names = unknownNames(settings, house.snapshot());
@@ -730,6 +730,13 @@ export async function startHub({
     pushHouse();
   }
 
+  /** Leaves a connection alone until people turn it on again. */
+  async function turnOff(id: string) {
+    await disconnect(id, false);
+    house.turnOff(id);
+    pushHouse();
+  }
+
   /** Carries out what an automation that people made wants. It is their wish, so the AI's limits do not apply. */
   async function perform(
     target: { deviceId: string; point: string },
@@ -780,6 +787,7 @@ export async function startHub({
     record,
     wake,
     disconnect,
+    turnOff,
     useMind,
     adapter: (id: string) => running.get(id),
     /** Another connection, started while the hub runs. */

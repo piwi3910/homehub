@@ -12,12 +12,9 @@ import {
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Adapter } from './adapters/adapter.ts';
-import { homeAssistant } from './adapters/home-assistant.ts';
 import { copyAutomation, copyDashboard } from './adapters/home-assistant-import.ts';
-import { shelly } from './adapters/shelly.ts';
 import { type SimulatedHome, simulatedHome } from './adapters/simulated-home.ts';
 import { type VirtualHome, virtualSwitches } from './adapters/virtual.ts';
-import { zigbee2mqtt } from './adapters/zigbee2mqtt.ts';
 import { isNamed } from './areas.ts';
 import { help } from './assistant.ts';
 import { entry, fromActivity, fromEvent, fromRequest } from './audit.ts';
@@ -33,6 +30,7 @@ import {
   Settings,
   type Target,
 } from './config.ts';
+import { openService } from './adapters/open.ts';
 import { lookAround } from './discovery.ts';
 import { draftAutomation, draftDashboard, startDashboard } from './draft.ts';
 import { findIssues } from './health.ts';
@@ -41,8 +39,10 @@ import type { Hub } from './hub.ts';
 import type { Journal } from './journal.ts';
 import { type Answer, assertAtHome, localModel } from './local-model.ts';
 import { type ClientRequest, FOR_OWNERS } from './request.ts';
+import { CONNECTION_TYPES, missing, service } from './services.ts';
 import type {
   Advice,
+  CarriedService,
   ConnectionView,
   ForeignAutomation,
   Health,
@@ -50,6 +50,7 @@ import type {
   Sample,
   ServerMessage,
   Setup,
+  Tried,
 } from './types.ts';
 import type { Member, Vault } from './vault.ts';
 
@@ -58,6 +59,9 @@ const NOTICES_KEPT = 100;
 const BACKUPS_KEPT = 14;
 const NO_AI = 'No AI is connected yet. Add your local model in Settings.';
 const VIRTUAL = 'virtual';
+const TRY_MS = 15_000;
+/** Devices can follow a moment after the connection itself. */
+const TRY_SETTLE_MS = 1_200;
 
 /** A backup holds what people set up. It has no passwords, tokens or history. */
 const Backup = z.object({
@@ -149,7 +153,11 @@ export async function openSetup(options: {
         name: c.name,
         address: owner ? (c.address ?? null) : null,
         hasSecret: !!c.secret,
+        user: owner ? (c.user ?? '') : '',
+        topic: c.topic ?? '',
+        options: owner ? (c.options ?? {}) : {},
         mode: c.mode,
+        off: c.off ?? false,
         devices: devices.filter((d) => d.connection.adapter === c.id && !d.virtual).length,
         canPair: hub.adapter(c.id)?.pair !== undefined,
         canImport: hub.adapter(c.id)?.automations !== undefined,
@@ -289,23 +297,16 @@ export async function openSetup(options: {
       virtual = await virtualSwitches(c.id, bus);
       return virtual;
     }
-    if (!c.address) throw new Error('Give the address');
-    await assertAtHome(host(c.address));
-    if (c.type === 'shelly') return shelly({ id: c.id, address: c.address, control });
-    if (c.type === 'zigbee2mqtt')
-      return zigbee2mqtt({
-        id: c.id,
-        url: c.address,
-        user: c.user,
-        password: c.secret,
-        topic: c.topic,
-        control,
-      });
-    if (!c.secret) throw new Error('Home Assistant needs a long-lived access token');
-    return { ...homeAssistant({ url: c.address, token: c.secret, zigbeeTopic: c.topic, control }), id: c.id };
+    const { type, address } = c;
+    const gap = missing(type, c);
+    if (gap) throw new Error(`Fill in: ${gap.label}`);
+    if (!address) throw new Error('Fill in: Address');
+    await assertAtHome(host(address));
+    return openService({ ...c, type, address }, control);
   }
 
   async function open(c: Connection) {
+    if (c.off) return hub.turnOff(c.id);
     await hub.connectAdapter(await makeAdapter(c), c.mode);
     setTimeout(() => {
       keepAll();
@@ -343,23 +344,77 @@ export async function openSetup(options: {
     push();
   }
 
-  async function saveConnection(wanted: Omit<Connection, 'id'> & { id?: string }) {
+  /** What people sent, on top of what was there. Anything they leave out stays, and an empty text clears it. */
+  function complete(wanted: Omit<Connection, 'id'> & { id?: string }): Connection {
     const old = vault.connections().find((c) => c.id === wanted.id);
     if (wanted.id && !old) throw new Error('That connection is no longer there');
     if (old && old.type !== wanted.type) throw new Error('A connection cannot become another kind');
     const taken = new Set(vault.connections().map((c) => c.id));
     let id = old?.id ?? wanted.type;
     for (let n = 2; !old && taken.has(id); n++) id = `${wanted.type}-${n}`;
+    const next: Connection = { ...old, ...wanted, id };
     // A token must never be sent to another address than the one it was given for.
-    const secret = wanted.secret || (old?.address === wanted.address ? old?.secret : undefined);
-    const next: Connection = { ...wanted, id, ...(secret ? { secret } : { secret: undefined }) };
+    next.secret = wanted.secret || (old?.address === next.address ? old?.secret : undefined);
+    for (const key of ['address', 'user', 'secret', 'topic'] as const) if (!next[key]) delete next[key];
+    return next;
+  }
+
+  async function saveConnection(wanted: Omit<Connection, 'id'> & { id?: string }) {
+    const next = complete(wanted);
+    const { id } = next;
+    const old = vault.connections().some((c) => c.id === id);
     const adapter = await makeAdapter(next);
     if (old) await hub.disconnect(id, false);
     vault.keepConnection(next);
-    await hub.connectAdapter(adapter, next.mode);
+    if (next.off) await hub.turnOff(id);
+    else await hub.connectAdapter(adapter, next.mode);
     setTimeout(keepAll, 1500).unref();
     push();
     return { id };
+  }
+
+  const connection = (id: string) => {
+    const found = vault.connections().find((c) => c.id === id);
+    if (!found) throw new Error('That connection is no longer there');
+    return found;
+  };
+
+  /** Listens to a service for a moment, so people know that it works before they keep it. */
+  async function tryConnection(wanted: Omit<Connection, 'id'> & { id?: string }): Promise<Tried> {
+    const adapter = await makeAdapter({ ...complete(wanted), mode: 'watch' });
+    const names = new Map<string, string>();
+    let facts: Record<string, string> = {};
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const late = setTimeout(() => reject(new Error('It did not answer in time')), TRY_MS);
+        const started = adapter.start((message) => {
+          if (message.type === 'devices') for (const d of message.devices) names.set(d.ref, d.name);
+          if (message.type !== 'link') return;
+          facts = message.facts ?? facts;
+          clearTimeout(late);
+          if (message.up) setTimeout(resolve, TRY_SETTLE_MS);
+          else reject(new Error(message.detail ?? 'It does not answer'));
+        });
+        started.catch(reject);
+      });
+    } finally {
+      await adapter.stop();
+    }
+    return { devices: [...names.values()].sort().slice(0, 12), count: names.size, facts };
+  }
+
+  /** What other systems bring along, and which of it Homehub could talk to directly. */
+  async function carriedServices(): Promise<CarriedService[]> {
+    const all = await Promise.all(
+      vault.connections().map(async (c) =>
+        ((await hub.adapter(c.id)?.carries?.()) ?? []).map((s) => ({
+          ...s,
+          connection: c.id,
+          type: CONNECTION_TYPES.find((t) => service(t).inHomeAssistant?.includes(s.domain)) ?? null,
+        })),
+      ),
+    );
+    return all.flat();
   }
 
   async function loadForeign() {
@@ -836,6 +891,14 @@ export async function openSetup(options: {
 
       case 'save-connection':
         return saveConnection(r.connection);
+      case 'test-connection':
+        return tryConnection(r.connection);
+      case 'turn-connection':
+        return saveConnection({ ...connection(r.id), off: !r.on });
+      case 'reconnect':
+        return saveConnection(connection(r.id));
+      case 'carried-services':
+        return carriedServices();
       case 'remove-connection':
         await hub.disconnect(r.id, true);
         vault.dropConnection(r.id);

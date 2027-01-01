@@ -239,9 +239,15 @@ export function fromRequest(
         why: r.connection.secret ? 'With a new password or token.' : '',
         item: old?.id ?? null,
         before: old ? plain(old) : null,
-        after: plain(r.connection),
+        after: plain({ ...r.connection, address: r.connection.address ?? old?.address }),
       };
     }
+    case 'turn-connection':
+      return {
+        kind: 'setup',
+        what: `Turned ${r.on ? 'on' : 'off'} the service ${now.connections.find((c) => c.id === r.id)?.name ?? ''}`,
+        item: r.id,
+      };
     case 'remove-connection':
       return {
         kind: 'setup',

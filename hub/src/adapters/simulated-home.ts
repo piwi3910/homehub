@@ -318,6 +318,15 @@ export function simulatedHome({ control = true } = {}): SimulatedHome {
         }, 3500),
       );
     },
+    /** As if some of its devices came through another system, like in a real home. */
+    async carries() {
+      return [
+        { domain: 'hue', title: 'Philips Hue', devices: 6 },
+        { domain: 'sonos', title: 'Sonos', devices: 2 },
+        { domain: 'wled', title: 'WLED', devices: 1 },
+      ];
+    },
+
     async stop() {
       for (const t of pairTimers) clearTimeout(t);
       clearInterval(timer);

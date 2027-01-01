@@ -58,6 +58,11 @@ export class House {
     this.links[adapter] = { up: false, canAct: mode !== 'watch', aiMayAct: mode === 'all' };
   }
 
+  /** A connection that people turned off. Its devices stay, and their state is unknown. */
+  turnOff(adapter: string) {
+    this.links[adapter] = { up: false, canAct: false, aiMayAct: false, off: true, detail: 'Turned off' };
+  }
+
   /** Forgets a connection and its devices. Returns the ids of the devices. */
   removeLink(adapter: string): string[] {
     delete this.links[adapter];
@@ -81,7 +86,13 @@ export class House {
     switch (message.type) {
       case 'link': {
         const link = this.links[adapter];
-        if (link) this.links[adapter] = { ...link, up: message.up, detail: message.detail };
+        if (link)
+          this.links[adapter] = {
+            ...link,
+            up: message.up,
+            detail: message.detail,
+            facts: message.facts ?? link.facts,
+          };
         break;
       }
       case 'devices':

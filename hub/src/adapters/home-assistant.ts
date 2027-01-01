@@ -2,6 +2,7 @@ import { numberOf } from '../history.ts';
 import type { AdapterMessage, Command, LogLevel, Pairing } from '../types.ts';
 import type { Adapter } from './adapter.ts';
 import {
+  carriedBy,
   deviceEntities,
   type HaArea,
   type HaDevice,
@@ -29,6 +30,7 @@ const READ_ONLY = new Set([
   'config/device_registry/list',
   'config/entity_registry/list',
   'config/area_registry/list',
+  'manifest/list',
   'automation/config',
   'lovelace/dashboards/list',
   'lovelace/config',
@@ -320,6 +322,12 @@ export function homeAssistant(options: {
           }, seconds * 1000);
       },
     }),
+
+    async carries() {
+      const manifests =
+        await ask<{ domain: string; name: string; integration_type?: string }[]>('manifest/list');
+      return carriedBy(registry, manifests);
+    },
 
     async automations() {
       const own = [...states.values()].filter((s) => s.entity_id.startsWith('automation.'));

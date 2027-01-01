@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityPage } from './Activity.tsx';
 import { AddPage } from './Add.tsx';
+import { AddServicePage } from './AddService.tsx';
 import { Assistant } from './Assistant.tsx';
 import { AutomationPage } from './AutomationEditor.tsx';
 import { AutomationsPage, RunPage } from './Automations.tsx';
@@ -77,7 +78,7 @@ function useTheme() {
 }
 
 function Warnings({ hub }: { hub: Hub }) {
-  const down = Object.entries(hub.house?.links ?? {}).filter(([, l]) => !l.up);
+  const down = Object.entries(hub.house?.links ?? {}).filter(([, l]) => !l.up && !l.off);
   return (
     <div className="notices">
       {!hub.online && hub.house && (
@@ -170,6 +171,7 @@ const TITLES: Record<string, string> = {
   devices: 'Devices',
   device: 'Devices',
   add: 'Add a device',
+  'add-service': 'Add a service',
   automations: 'Automations',
   automation: 'Automations',
   scenes: 'Scenes',
@@ -185,6 +187,7 @@ const TITLES: Record<string, string> = {
 const UNDER: Record<string, string> = {
   device: 'devices',
   add: 'devices',
+  'add-service': 'settings',
   automation: 'automations',
   run: 'automations',
   service: 'settings',
@@ -204,6 +207,8 @@ function Page({ hub, route: { page, part, tab, at }, now }: { hub: Ready; route:
       return <DevicePage key={part} hub={hub} id={part ?? ''} now={now} />;
     case 'add':
       return <AddPage hub={hub} />;
+    case 'add-service':
+      return <AddServicePage hub={hub} />;
     case 'automations':
       return <AutomationsPage hub={hub} part={part} />;
     case 'automation':
@@ -245,7 +250,7 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const { theme, flip } = useTheme();
   const { house, mind, setup } = hub;
   const questions = hub.activity.filter((a) => a.status === 'asked').length;
-  const links = Object.values(house?.links ?? {});
+  const links = Object.values(house?.links ?? {}).filter((l) => !l.off);
   const live = hub.online && links.length > 0 && links.every((l) => l.up);
   const board = page === 'dashboard' ? setup?.dashboards.find((d) => d.id === part) : undefined;
   const crumbs =

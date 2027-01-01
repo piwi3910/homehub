@@ -1902,3 +1902,41 @@ fieldset.setgroup {
     display: none;
   }
 }
+
+/* The catalog of services */
+.catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: var(--az-space-4);
+  margin-top: var(--az-space-4);
+}
+.catalog__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--az-space-4);
+  padding: var(--az-space-5);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.catalog__item:hover {
+  border-color: var(--az-border-strong);
+}
+.catalog__item > span:nth-child(2) {
+  display: grid;
+  flex: 1;
+  gap: var(--az-space-2);
+}
+.catalog__item small {
+  color: var(--az-muted);
+}
+.carried > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--az-space-3);
+}
+.carried small {
+  flex: 1;
+}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONNECTION_TYPES, type ConnectionType as ServiceType } from './services.ts';
 
 /** Everything people can set up. The app edits these, and the hub checks them with the same rules. */
 
@@ -321,8 +322,8 @@ export type Dashboard = z.infer<typeof Dashboard>;
 
 // --- Connections and people --------------------------------------------------------------------------
 
-export const ConnectionType = z.enum(['home-assistant', 'zigbee2mqtt', 'shelly', 'virtual', 'simulated']);
-export type ConnectionType = z.infer<typeof ConnectionType>;
+export const ConnectionType = z.enum(CONNECTION_TYPES);
+export type ConnectionType = ServiceType;
 
 /**
  * `watch`: nothing can be changed through Homehub. `people`: people and their own automations may change
@@ -340,7 +341,11 @@ export const Connection = z.strictObject({
   secret: z.string().max(4000).optional(),
   /** The MQTT topic Zigbee2MQTT uses. */
   topic: z.string().max(100).optional(),
+  /** What only this kind of service asks for. Its fields are in services.ts. */
+  options: z.record(z.string().max(40), z.string().max(1000)).optional(),
   mode: Mode,
+  /** Kept, with its devices, but not talked to. */
+  off: z.boolean().optional(),
 });
 export type Connection = z.infer<typeof Connection>;
 

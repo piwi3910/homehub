@@ -17,6 +17,7 @@ import { serve } from '../src/server.ts';
 import { openSetup } from '../src/setup.ts';
 import type { AuditEntry, HouseState, Sample, ServerMessage, Setup, ZigbeeView } from '../src/types.ts';
 import { openVault } from '../src/vault.ts';
+import { fakeWled } from './fakes.ts';
 import { testNats, until } from './nats.ts';
 
 let nats: Awaited<ReturnType<typeof testNats>>;
@@ -238,6 +239,61 @@ describe('setting up the home', () => {
         connection: { ...fields, address: 'http://8.8.8.8', secret: 'x' },
       }),
     ).rejects.toThrow('outside the home');
+  });
+
+  it('tries a service before it is kept, and turns it off and on', async () => {
+    const lamp = await fakeWled();
+    cleanup.push(lamp.close);
+    const { owner } = await homehub();
+    const connection = { type: 'wled', name: 'Shelf', mode: 'all', address: lamp.address };
+    await expect(owner.ask({ type: 'test-connection', connection })).resolves.toMatchObject({
+      devices: ['Shelf strip'],
+      count: 1,
+    });
+    expect(owner.now.setup?.connections).toHaveLength(1);
+    await expect(
+      owner.ask({ type: 'test-connection', connection: { ...connection, address: '127.0.0.1:9' } }),
+    ).rejects.toThrow('does not answer');
+    await expect(
+      owner.ask({ type: 'save-connection', connection: { type: 'mqtt', name: 'M', mode: 'watch' } }),
+    ).rejects.toThrow('MQTT server');
+
+    await owner.ask({ type: 'save-connection', connection });
+    const strip = () => owner.now.house?.devices.find((d) => d.name === 'Shelf strip');
+    await until(() => strip()?.doubt === null);
+    await owner.ask({ type: 'turn-connection', id: 'wled', on: false });
+    await until(() => owner.now.house?.links.wled?.off === true);
+    expect(strip()).toMatchObject({ doubt: 'link-down', canAct: false });
+    const asked = lamp.asked.length;
+    await owner.ask({ type: 'turn-connection', id: 'wled', on: true });
+    await until(() => strip()?.doubt === null);
+    expect(lamp.asked.length).toBeGreaterThan(asked);
+  });
+
+  it('keeps what people leave out when they change a service', async () => {
+    const { owner } = await homehub();
+    const fields = { type: 'mqtt', name: 'Bridge', mode: 'watch' };
+    await owner.ask({
+      type: 'save-connection',
+      connection: {
+        ...fields,
+        address: 'mqtt://127.0.0.1:9',
+        user: 'homehub',
+        secret: 's',
+        options: { prefix: 'p' },
+      },
+    });
+    await owner.ask({ type: 'save-connection', connection: { ...fields, id: 'mqtt', mode: 'people' } });
+    const view = () => owner.now.setup?.connections.find((c) => c.id === 'mqtt');
+    await until(() => view()?.mode === 'people');
+    expect(view()).toMatchObject({
+      user: 'homehub',
+      hasSecret: true,
+      options: { prefix: 'p' },
+      address: 'mqtt://127.0.0.1:9',
+    });
+    await owner.ask({ type: 'save-connection', connection: { ...fields, id: 'mqtt', user: '' } });
+    await until(() => view()?.user === '');
   });
 
   it('remembers what sensors measured', async () => {

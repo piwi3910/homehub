@@ -18,6 +18,8 @@ export interface Adapter {
   dashboards?(): Promise<{ title: string; config: unknown }[]>;
   /** What the system behind this connection remembers about a point. */
   history?(point: string, from: number, to: number): Promise<Sample[]>;
+  /** Other services that this one brings along. */
+  carries?(): Promise<{ domain: string; title: string; devices: number }[]>;
   /** The Zigbee network behind this connection. */
   zigbee?: ZigbeeBridge;
 }

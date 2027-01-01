@@ -42,6 +42,7 @@ export function findIssues(at: {
   });
 
   for (const c of at.connections) {
+    if (c.off) continue;
     const link = house.links[c.id];
     const service = { label: `Open ${c.name}`, href: `#/service/${c.id}` };
     if (!link?.up)

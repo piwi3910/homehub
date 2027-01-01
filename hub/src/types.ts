@@ -107,7 +107,8 @@ export interface Surroundings {
 
 /** Everything an adapter can tell the hub. */
 export type AdapterMessage =
-  | { type: 'link'; up: boolean; detail?: string }
+  /** `facts` are worth showing about the service itself, such as its version. */
+  | { type: 'link'; up: boolean; detail?: string; facts?: Record<string, string> }
   | { type: 'devices'; devices: DeviceReport[] }
   /** The full list of devices the source has. Anything else is gone. */
   | { type: 'present'; refs: string[] }
@@ -159,6 +160,9 @@ export interface Link {
   canAct: boolean;
   aiMayAct: boolean;
   detail?: string;
+  /** People turned it off, so silence is not a problem. */
+  off?: boolean;
+  facts?: Record<string, string>;
 }
 
 export interface HouseState extends Surroundings {
@@ -222,7 +226,12 @@ export interface ConnectionView {
   name: string;
   address: string | null;
   hasSecret: boolean;
+  /** What owners filled in, apart from the address and the secret. */
+  user: string;
+  topic: string;
+  options: Record<string, string>;
   mode: Mode;
+  off: boolean;
   devices: number;
   /** What it can do besides reading and controlling. */
   canPair: boolean;
@@ -282,6 +291,24 @@ export interface Sample {
   at: number;
   /** Null when it was unknown. */
   value: number | null;
+}
+
+/** What Homehub heard while it tried a service out. */
+export interface Tried {
+  devices: string[];
+  count: number;
+  facts: Record<string, string>;
+}
+
+/** A service that reaches Homehub through another system. */
+export interface CarriedService {
+  /** The connection it comes through. */
+  connection: string;
+  domain: string;
+  title: string;
+  devices: number;
+  /** Set when Homehub can talk to it without that system. */
+  type: ConnectionType | null;
 }
 
 /** A device on the network that could be connected. */

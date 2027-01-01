@@ -233,6 +233,25 @@ export function deviceEntities({ devices, entities }: Registry): Map<string, HaE
   return result;
 }
 
+/** Which integrations bring devices, and how many. Helpers and calculations are not services. */
+export function carriedBy(
+  { devices, entities }: Registry,
+  manifests: { domain: string; name: string; integration_type?: string }[],
+) {
+  const real = new Set(devices.filter((d) => !d.disabled_by && d.entry_type !== 'service').map((d) => d.id));
+  const found = new Map<string, Set<string>>();
+  for (const e of entities)
+    if (e.platform && e.device_id && real.has(e.device_id) && !e.disabled_by)
+      found.set(e.platform, (found.get(e.platform) ?? new Set()).add(e.device_id));
+  return [...found]
+    .flatMap(([domain, own]) => {
+      const about = manifests.find((m) => m.domain === domain);
+      if (!about || !['hub', 'device', undefined].includes(about.integration_type)) return [];
+      return [{ domain, title: about.name, devices: own.size }];
+    })
+    .sort((a, b) => b.devices - a.devices || a.title.localeCompare(b.title));
+}
+
 const LOOSE = /^(input_boolean|binary_sensor|sensor|light|switch|climate|cover|media_player|lock|fan)\./;
 /** Entities without a device: helpers, groups and calculated sensors. Dashboards and automations use them. */
 export const isLoose = (s: HaState, { entities }: Registry, owned: Map<string, string>) => {
