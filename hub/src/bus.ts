@@ -1,6 +1,6 @@
 import { jetstream, jetstreamManager } from '@nats-io/jetstream';
 import { type KV, Kvm } from '@nats-io/kv';
-import { connect, type Msg } from '@nats-io/transport-node';
+import { connect, type Msg, type Subscription } from '@nats-io/transport-node';
 import type { Adapter } from './adapters/adapter.ts';
 import type { AdapterMessage, Command } from './types.ts';
 
@@ -35,8 +35,17 @@ export async function openBus(servers: string, prefix = 'homehub') {
     };
   };
 
+  const commands = new Map<string, Subscription>();
+
   return {
     store,
+
+    /** Stops an adapter and the commands to it. */
+    async stopAdapter(adapter: Adapter) {
+      commands.get(adapter.id)?.unsubscribe();
+      commands.delete(adapter.id);
+      await adapter.stop();
+    },
 
     /** Runs an adapter so that everything it says and is told goes over NATS. */
     async runAdapter(adapter: Adapter) {
@@ -52,9 +61,12 @@ export async function openBus(servers: string, prefix = 'homehub') {
             msg.respond(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
           }
         };
-        nc.subscribe(`${prefix}.adapter.${adapter.id}.command`, {
-          callback: (_err, msg) => void answer(msg),
-        });
+        commands.set(
+          adapter.id,
+          nc.subscribe(`${prefix}.adapter.${adapter.id}.command`, {
+            callback: (_err, msg) => void answer(msg),
+          }),
+        );
       }
       await nc.flush();
       await adapter.start((m) => {

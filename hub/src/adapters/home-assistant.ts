@@ -1,4 +1,5 @@
-import type { AdapterMessage } from '../types.ts';
+import { numberOf } from '../history.ts';
+import type { AdapterMessage, Command, Pairing } from '../types.ts';
 import type { Adapter } from './adapter.ts';
 import {
   deviceEntities,
@@ -6,14 +7,19 @@ import {
   type HaDevice,
   type HaEntity,
   type HaState,
+  isLoose,
+  looseReport,
   type Registry,
+  toPoint,
   toReport,
+  toServices,
   toSurroundings,
 } from './home-assistant-map.ts';
+import { afterEvent, type BridgeEvent } from './zigbee-map.ts';
 
 /**
- * The only requests this adapter can send. All of them read. Home Assistant has no read-only tokens, so
- * this list is what keeps Homehub from changing anything in a real home.
+ * The only requests this adapter can send while it watches. All of them read. Home Assistant has no
+ * read-only tokens, so this list is what keeps Homehub from changing anything in a real home.
  */
 const READ_ONLY = new Set([
   'get_states',
@@ -22,7 +28,13 @@ const READ_ONLY = new Set([
   'config/device_registry/list',
   'config/entity_registry/list',
   'config/area_registry/list',
+  'automation/config',
+  'lovelace/dashboards/list',
+  'lovelace/config',
+  'history/history_during_period',
 ]);
+/** Allowed too once an owner lets Homehub control this connection. */
+const CONTROL = 'call_service';
 
 const RELOAD_MS = 60_000;
 const RETRY_MS = 5_000;
@@ -39,7 +51,13 @@ interface MqttMessage {
 
 const RUNS_KEPT = 200;
 
-export function homeAssistant(options: { url: string; token: string; zigbeeTopic?: string }): Adapter {
+export function homeAssistant(options: {
+  url: string;
+  token: string;
+  zigbeeTopic?: string;
+  /** Left out or false: this adapter cannot send a single command. */
+  control?: boolean;
+}): Adapter {
   const zigbeeTopic = options.zigbeeTopic ?? 'zigbee2mqtt';
   const url = `${options.url.replace(/^http/, 'ws').replace(/\/$/, '')}/api/websocket`;
   let socket: WebSocket | null = null;
@@ -61,7 +79,8 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
   let bridgeSettledAt = 0;
 
   function ask<T>(type: string, extra: object = {}, onEvent?: (event: unknown) => void): Promise<T> {
-    if (!READ_ONLY.has(type)) return Promise.reject(new Error(`Refused: ${type} is not a read-only request`));
+    if (!READ_ONLY.has(type) && !(options.control === true && type === CONTROL))
+      return Promise.reject(new Error(`Refused: ${type} is not a read-only request`));
     const open = socket;
     if (open?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Not connected'));
     const id = nextId++;
@@ -86,6 +105,19 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
   }
 
   const automationRuns = new Set<string>();
+  let pairing: Pairing = { until: null, found: [] };
+  let sayPairing = () => {};
+  let pairTimer: NodeJS.Timeout | undefined;
+
+  const call = (service: string, data: object, entity?: string) => {
+    const [domain, name] = service.split('.');
+    return ask(CONTROL, {
+      domain,
+      service: name,
+      service_data: data,
+      ...(entity && { target: { entity_id: entity } }),
+    });
+  };
 
   const zigbeeAddress = (device: HaDevice) =>
     device.identifiers
@@ -107,7 +139,10 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
 
     async function loadStates() {
       states = new Map((await ask<HaState[]>('get_states')).map((s) => [s.entity_id, s]));
-      const reports = registry.devices.map(reportFor).filter((r) => r !== null);
+      const reports = [
+        ...registry.devices.map(reportFor),
+        ...[...states.values()].filter((s) => isLoose(s, registry, deviceOf)).map(looseReport),
+      ].filter((r) => r !== null);
       report({ type: 'devices', devices: reports });
       report({ type: 'present', refs: reports.map((r) => r.ref) });
       report({ type: 'surroundings', surroundings: toSurroundings(states) });
@@ -139,7 +174,11 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
       else states.delete(entity_id);
       if (/^(person|weather|sun)\./.test(entity_id))
         report({ type: 'surroundings', surroundings: toSurroundings(states) });
-      else sendDevice(deviceOf.get(entity_id));
+      else if (deviceOf.has(entity_id)) sendDevice(deviceOf.get(entity_id));
+      else if (new_state) {
+        const r = looseReport(new_state);
+        if (r) report({ type: 'devices', devices: [r] });
+      }
     }
 
     function hear(address: string) {
@@ -158,7 +197,8 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
           bridgeSettledAt = payload.includes('online')
             ? Date.now() + BRIDGE_SETTLE_MS
             : Number.POSITIVE_INFINITY;
-      } else if (name === 'bridge/health') {
+      } else if (name === 'bridge/event' && !retain) onBridgeEvent(JSON.parse(payload));
+      else if (name === 'bridge/health') {
         // Counts every radio message, including ones that repeat a value.
         const { devices = {} } = JSON.parse(payload) as { devices?: Record<string, { messages?: number }> };
         for (const [address, { messages = 0 }] of Object.entries(devices)) {
@@ -171,6 +211,16 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
         if (address) hear(address);
       }
     }
+
+    function onBridgeEvent(event: BridgeEvent) {
+      if (!pairing.until) return;
+      pairing = { ...pairing, found: afterEvent(pairing.found, event) };
+      report({ type: 'pairing', pairing });
+      // Home Assistant learns about the device a moment later.
+      if (event.data?.status === 'successful')
+        setTimeout(() => loadEverything().catch((e) => console.warn(String(e))), 3000).unref();
+    }
+    sayPairing = () => report({ type: 'pairing', pairing });
 
     async function begin() {
       await ask('subscribe_events', { event_type: 'state_changed' }, onStateChanged);
@@ -233,8 +283,86 @@ export function homeAssistant(options: { url: string; token: string; zigbeeTopic
   return {
     id: 'home-assistant',
     start: run,
-    // No execute on purpose: Homehub only reads from Home Assistant until its owner says otherwise.
+    // Without control there is no way to send anything at all.
+    ...(options.control === true && {
+      async execute({ point, set }: Command) {
+        const state = states.get(point);
+        if (!state) throw new Error('Home Assistant does not know this device');
+        for (const { service, data } of toServices(state, set)) await call(service, data, point);
+      },
+      async pair(seconds: number) {
+        clearTimeout(pairTimer);
+        await call('mqtt.publish', {
+          topic: `${zigbeeTopic}/bridge/request/permit_join`,
+          payload: JSON.stringify({ time: seconds }),
+        });
+        const until = seconds ? new Date(Date.now() + seconds * 1000).toISOString() : null;
+        pairing = { until, found: seconds ? [] : pairing.found };
+        sayPairing();
+        if (seconds)
+          pairTimer = setTimeout(() => {
+            pairing = { ...pairing, until: null };
+            sayPairing();
+          }, seconds * 1000);
+      },
+    }),
+
+    async automations() {
+      const own = [...states.values()].filter((s) => s.entity_id.startsWith('automation.'));
+      return Promise.all(
+        own.map(async (s) => ({
+          entityId: s.entity_id,
+          name: String(s.attributes.friendly_name ?? s.entity_id),
+          on: s.state === 'on',
+          lastRun: typeof s.attributes.last_triggered === 'string' ? s.attributes.last_triggered : null,
+          config: await ask<{ config: Record<string, unknown> | null }>('automation/config', {
+            entity_id: s.entity_id,
+          }).then(
+            (r) => r.config,
+            () => null,
+          ),
+        })),
+      );
+    },
+
+    async dashboards() {
+      const list = await ask<{ url_path: string; title: string }[]>('lovelace/dashboards/list');
+      const all = [{ url_path: null, title: 'Home Assistant' }, ...list];
+      const configs = await Promise.all(
+        all.map(async (d) => ({
+          title: d.title,
+          config: await ask<unknown>('lovelace/config', { url_path: d.url_path }).catch(() => null),
+        })),
+      );
+      const seen = new Set<string>();
+      // The standard dashboard is often listed twice.
+      return configs
+        .reverse()
+        .filter((d) => d.config && !seen.has(JSON.stringify(d.config)) && seen.add(JSON.stringify(d.config)))
+        .reverse();
+    },
+
+    async history(point, from, to) {
+      const state = states.get(point);
+      if (!state) return [];
+      const reply = await ask<Record<string, { s: string; lu: number; lc?: number; a?: object }[]>>(
+        'history/history_during_period',
+        {
+          start_time: new Date(from).toISOString(),
+          end_time: new Date(to).toISOString(),
+          entity_ids: [point],
+          minimal_response: false,
+          no_attributes: !/^(climate|cover)\./.test(point),
+        },
+      );
+      return (reply[point] ?? []).map((r) => {
+        const then = toPoint({ ...state, state: r.s, attributes: { ...state.attributes, ...r.a } }, '');
+        return { at: Math.round((r.lc ?? r.lu) * 1000), value: then ? numberOf(then) : null };
+      });
+    },
+
     async stop() {
+      clearTimeout(pairTimer);
       stopped = true;
       socket?.close();
     },

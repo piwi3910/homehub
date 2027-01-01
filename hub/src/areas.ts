@@ -1,44 +1,11 @@
-import { z } from 'zod';
+import { type Area, Settings } from './config.ts';
 import type { Change, Device, HouseState, Point } from './types.ts';
+
+export { type Area, Settings };
 
 const MINUTE = 60_000;
 /** An area must be empty this long before the AI may turn its lights off. People sit still. */
 export const EMPTY_MINUTES = 15;
-
-const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time such as 23:30');
-
-/**
- * What Homehub cannot find out by itself. A point is named by its own reference, such as an entity id in
- * Home Assistant, or by `device/point` where that is not unique.
- */
-export const Settings = z.strictObject({
-  /** What people call a point, and its room where the source has it wrong. */
-  names: z.record(z.string(), z.strictObject({ name: z.string(), room: z.string().optional() })).default({}),
-  /**
-   * Wall switches that power a light, with the light's name. Buttons with the same name are one light.
-   * Any other switch could power a freezer.
-   */
-  lightSwitches: z.record(z.string(), z.string()).default({}),
-  areas: z
-    .array(
-      z.strictObject({
-        name: z.string(),
-        presence: z.array(z.string()).min(1),
-        illuminance: z.string(),
-        darkBelow: z.number().default(50),
-        lights: z.array(z.string()).min(1),
-        /** Lights the AI only makes suggestions about. */
-        suggestOnly: z.array(z.string()).default([]),
-        /** Comes on when the AI made no recent choice. */
-        fallback: z.strictObject({ light: z.string(), level: z.number().min(1).max(100).optional() }),
-        /** Between these times walking in turns nothing on. */
-        stayDark: z.strictObject({ from: clock, to: clock.or(z.literal('sunrise')) }).optional(),
-      }),
-    )
-    .default([]),
-});
-export type Settings = z.infer<typeof Settings>;
-export type Area = Settings['areas'][number];
 
 /** The lighting the AI chose ahead of time, so walking in never waits for it. */
 export interface WalkIn {

@@ -14,8 +14,10 @@ import {
   type WalkIn,
   walkIn,
 } from './areas.ts';
-import { beforeOf, endsByItself, HANDS_OFF_MS, holds, isLight, judge, pointKey, possible } from './guard.ts';
+import type { Mode } from './config.ts';
+import { beforeOf, duration, endsByItself, holds, judge, pointKey, possible } from './guard.ts';
 import { type DeviceRecord, House, type HouseEvent } from './house.ts';
+import { isLight } from './kinds.ts';
 import { type Decision, describe, type Think, toChange } from './mind.ts';
 import type { Activity, AdapterMessage, Change, Device, MindStatus, Point, ServerMessage } from './types.ts';
 
@@ -33,16 +35,18 @@ export const TIMING = {
   askStays: 120 * MINUTE,
   push: 500,
 };
+const PATIENCE_MS = 3 * SECOND;
 const MAX_ACTIONS = 8;
 const ACTIVITY_KEPT = 200;
 const WOULD_REPEAT_MS = 6 * 60 * MINUTE;
 const BURST = 20;
 const REASONS_KEPT = 20;
-const CONTROLLED = new Set(['light', 'switch', 'climate', 'cover', 'garage', 'lock']);
+const CONTROLLED = new Set(['light', 'switch', 'fan', 'media', 'climate', 'cover', 'garage', 'lock']);
 
 export interface HubOptions {
   bus: Bus;
-  adapters: Adapter[];
+  /** Connections to start with. One that can act may be used by the AI too. Others come with `connect`. */
+  adapters?: Adapter[];
   /** Null when no AI is connected. The house keeps working without it. */
   think: Think | null;
   mindDetail: string;
@@ -68,7 +72,7 @@ export type Hub = Awaited<ReturnType<typeof startHub>>;
 
 export async function startHub({
   bus,
-  adapters,
+  adapters = [],
   think,
   mindDetail,
   callLimit,
@@ -85,7 +89,7 @@ export async function startHub({
   const hands = await bus.store<{ key: string; at: number }>('hands');
 
   const house = new House(await devices.all(), settings);
-  for (const a of adapters) house.addLink(a.id, a.execute !== undefined);
+  const running = new Map<string, Adapter>();
   let activity = (await activities.all()).sort((a, b) => b.at.localeCompare(a.at));
   let calls = (await meta.all())[0] ?? { day: '', calls: 0 };
 
@@ -115,6 +119,11 @@ export async function startHub({
   let pushTimer: NodeJS.Timeout | null = null;
   let lastPush = 0;
   let stopped = false;
+
+  const listeners = new Set<(events: HouseEvent[]) => void>();
+  /** What already happens without the AI, in words, so it does not fight it. */
+  let standing: () => string[] = () => [];
+  let onLater: (wish: string) => void = () => {};
 
   const warn = (error: unknown) => console.warn(error instanceof Error ? error.message : String(error));
   const send = (message: ServerMessage) => {
@@ -268,7 +277,7 @@ export async function startHub({
     checkSettings();
     for (const area of settings.areas) noticeEmpty(area, now);
     for (const [key, at] of byHand)
-      if (now - at > HANDS_OFF_MS) {
+      if (now - at > settings.ai.handsOffMinutes * MINUTE) {
         byHand.delete(key);
         hands.delete(key).catch(warn);
       }
@@ -321,6 +330,7 @@ export async function startHub({
 
   function onEvents(events: HouseEvent[]) {
     const now = Date.now();
+    if (events.length) for (const listener of listeners) listener(events);
     for (const event of events) {
       if (event.type === 'point' && CONTROLLED.has(event.point.kind) && event.before?.known) {
         const key = pointKey(event.device.id, event.point.ref);
@@ -380,7 +390,7 @@ export async function startHub({
         const { set } = light;
         const verdict = judge(
           { ...target, device: { ...target.device, canAct: true }, set },
-          { house: seen, activity, byHand, paused, requested: false, now },
+          { house: seen, activity, byHand, paused, requested: false, limits: settings.ai, now },
         );
         if (verdict.verdict !== 'do') continue;
         const name = target.point.powers ?? target.device.name;
@@ -393,7 +403,7 @@ export async function startHub({
           why: plan?.why ?? '',
           action: { deviceId: light.deviceId, point: light.point, set, before: old, rest: old },
         };
-        if (target.device.canAct) await carryOut(entry, set, 480);
+        if (target.device.aiMayAct) await carryOut(entry, set, 480);
         else record({ ...entry, status: 'would' });
       }
     }
@@ -411,7 +421,8 @@ export async function startHub({
   }
 
   function checkSettings() {
-    if (settingsChecked || !Object.values(house.snapshot().links).every((l) => l.up)) return;
+    const links = Object.values(house.snapshot().links);
+    if (settingsChecked || !links.length || !links.every((l) => l.up)) return;
     settingsChecked = true;
     const names = unknownNames(settings, house.snapshot());
     if (names.length) warn(`The settings name things that are not in the house: ${names.join(', ')}`);
@@ -425,7 +436,7 @@ export async function startHub({
       const found = handles.get(handle);
       if (
         !found ||
-        found.point.suggestOnly ||
+        (found.point.policy && found.point.policy !== 'alone') ||
         !area.lights.some((n) => isNamed(n, found.device, found.point))
       )
         return [];
@@ -452,6 +463,9 @@ export async function startHub({
     (['on', 'level', 'target', 'locked'] as const).some((k) => a.state[k] !== b.state[k]);
 
   function onReport(adapter: string, message: AdapterMessage) {
+    // A connection that was just stopped may still have messages under way.
+    if (!running.has(adapter)) return;
+    if (message.type === 'pairing') return send({ type: 'pairing', adapter, pairing: message.pairing });
     const wasUp = house.snapshot().links[adapter]?.up ?? false;
     const { events, touched } = house.apply(adapter, message);
     for (const item of touched) {
@@ -507,6 +521,7 @@ export async function startHub({
         activity,
         request,
         settings.areas.map((area) => ({ area, choice: chosen.get(area.name) })),
+        { wishes: settings.ai.wishes, standing: standing(), limits: settings.ai },
       );
       const decision = await think(look);
       const before = new Set(activity.map((a) => a.id));
@@ -515,6 +530,7 @@ export async function startHub({
         await act(action, look.handles, decision.saw, request !== null);
       for (const wanted of decision.walk_in) keepChoice(wanted, look.handles);
       if (decision.say) say = decision.say;
+      if (request && decision.later) onLater(decision.later);
       // The model writes its words before the guard has judged, so the hub adds what is still open.
       const open = activity.filter((a) => a.status === 'asked' && !before.has(a.id)).map((a) => a.did);
       if (open.length)
@@ -568,7 +584,7 @@ export async function startHub({
       rest: beforeOf(current.point, set),
     };
     if (holds(current.point, set)) return;
-    const watching = !current.device.canAct;
+    const watching = !current.device.aiMayAct;
     const area = areaOf(settings, current);
     const verdict = judge(
       // In a home it may only watch, the guard still says what it would have allowed.
@@ -579,6 +595,7 @@ export async function startHub({
         byHand,
         paused,
         requested,
+        limits: settings.ai,
         emptyFor: area && emptyFor(area, house.snapshot(), Date.now()),
         now: Date.now(),
       },
@@ -624,7 +641,7 @@ export async function startHub({
       if (!entry?.action) throw new Error('That can no longer be undone');
       await people.change(entry.action.deviceId, entry.action.point, entry.action.before);
       record({ ...entry, status: 'undone' });
-      say = 'I put it back, and I leave it alone for two hours.';
+      say = `I put it back, and I leave it alone for ${duration(settings.ai.handsOffMinutes)}.`;
       pushMind();
     },
 
@@ -640,6 +657,7 @@ export async function startHub({
 
     ask(text: string) {
       if (!think) throw new Error(mindDetail);
+      if (paused) throw new Error('You paused the AI. Resume it first.');
       if (thinking) question = text;
       else consider(text).catch(warn);
     },
@@ -651,18 +669,117 @@ export async function startHub({
     },
   };
 
+  async function connect(adapter: Adapter, mode: Mode) {
+    running.set(adapter.id, adapter);
+    house.addLink(adapter.id, adapter.execute ? mode : 'watch');
+    // One system that does not answer must not hold up the rest. It keeps trying by itself.
+    let timer: NodeJS.Timeout | undefined;
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PATIENCE_MS);
+    });
+    const started = bus.runAdapter(adapter);
+    started.catch(warn);
+    await Promise.race([started, patience]);
+    clearTimeout(timer);
+  }
+
+  /** Stops a connection. Its devices stay known unless they are to be forgotten too. */
+  async function disconnect(id: string, forget: boolean) {
+    const adapter = running.get(id);
+    running.delete(id);
+    if (adapter) await bus.stopAdapter(adapter);
+    if (!forget) return;
+    for (const device of house.removeLink(id)) {
+      saved.delete(device);
+      devices.delete(device).catch(warn);
+    }
+    pushHouse();
+  }
+
+  /** Carries out what an automation that people made wants. It is their wish, so the AI's limits do not apply. */
+  async function perform(
+    target: { deviceId: string; point: string },
+    set: Change,
+    entry: Pick<Activity, 'saw' | 'did' | 'why'>,
+  ): Promise<'done' | 'would' | 'same'> {
+    const found = find(target.deviceId, target.point);
+    if (!found) throw new Error('That device is not here');
+    const watching = !found.device.canAct;
+    const wrong = possible({ ...found, device: { ...found.device, canAct: true }, set });
+    if (wrong) throw new Error(wrong);
+    if (holds(found.point, set)) return 'same';
+    const before = beforeOf(found.point, set);
+    const action = { deviceId: target.deviceId, point: target.point, set, before, rest: before };
+    if (!watching) await command(found.device, found.point, set);
+    record({ ...entry, by: 'automation', action, status: watching ? 'would' : 'done' });
+    return watching ? 'would' : 'done';
+  }
+
   bus.onReport(onReport);
-  for (const adapter of adapters) await bus.runAdapter(adapter);
+  for (const adapter of adapters) await connect(adapter, 'all');
   const ticker = setInterval(() => tick().catch(warn), time.tick);
   lastThought = Date.now();
-  checkMind?.().catch((error) => {
-    problem = `The AI could not answer: ${warnText(error)}`;
+  /** Changes the AI while the hub runs. Tries it at once, so a wrong setting shows now. */
+  function useMind(next: Pick<HubOptions, 'think' | 'mindDetail' | 'callLimit' | 'checkMind'>) {
+    ({ think, mindDetail, callLimit } = next);
+    problem = null;
     pushMind();
-  });
+    return next.checkMind?.().then(
+      () => {
+        if (think === next.think) problem = null;
+        pushMind();
+      },
+      (error) => {
+        if (think !== next.think) return;
+        problem = `The AI could not answer: ${warnText(error)}`;
+        pushMind();
+      },
+    );
+  }
+  useMind({ think, mindDetail, callLimit, checkMind });
 
   return {
     house,
     people,
+    find,
+    perform,
+    record,
+    wake,
+    disconnect,
+    useMind,
+    adapter: (id: string) => running.get(id),
+    /** Another connection, started while the hub runs. */
+    connectAdapter: connect,
+    send,
+    onEvents(listener: (events: HouseEvent[]) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    settings: () => settings,
+    useSettings(next: Settings) {
+      settings = next;
+      settingsChecked = false;
+      house.use(next);
+      pushHouse();
+    },
+    /** What the AI must know about automations, and what to do when people ask for a new one. */
+    tellMind(about: { standing: () => string[]; onLater: (wish: string) => void }) {
+      ({ standing, onLater } = about);
+    },
+    speak(text: string) {
+      say = text;
+      pushMind();
+    },
+    forgetDevice(id: string) {
+      const device = house.device(id);
+      if (!device) return;
+      if (device.doubt !== 'gone')
+        throw new Error('This device is still there, so it would come straight back');
+      house.forget(id);
+      saved.delete(id);
+      devices.delete(id).catch(warn);
+      pushHouse();
+    },
     activity: () => activity,
     mind,
     said: () => say,
@@ -678,7 +795,7 @@ export async function startHub({
       stopped = true;
       clearInterval(ticker);
       for (const t of [thoughtTimer, againTimer, pushTimer]) if (t) clearTimeout(t);
-      for (const adapter of adapters) await adapter.stop();
+      for (const adapter of running.values()) await bus.stopAdapter(adapter);
     },
   };
 }

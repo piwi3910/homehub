@@ -1,4 +1,5 @@
-import type { AdapterMessage, Command } from '../types.ts';
+import type { AdapterMessage, Command, Sample } from '../types.ts';
+import type { HaAutomation } from './home-assistant-import.ts';
 
 /** Every connection to devices has this shape, including Home Assistant and, later, ones the AI writes. */
 export interface Adapter {
@@ -8,4 +9,12 @@ export interface Adapter {
   /** Carries out a command. An adapter without this can only read. */
   execute?(command: Command): Promise<void>;
   stop(): Promise<void>;
+  /** Opens the home for new devices, or closes it again when seconds is 0. */
+  pair?(seconds: number): Promise<void>;
+  /** Automations of the system behind this connection. */
+  automations?(): Promise<HaAutomation[]>;
+  /** Dashboards of the system behind this connection. */
+  dashboards?(): Promise<{ title: string; config: unknown }[]>;
+  /** What the system behind this connection remembers about a point. */
+  history?(point: string, from: number, to: number): Promise<Sample[]>;
 }

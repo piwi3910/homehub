@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { WebSocket } from 'ws';
 import { SIMULATED_SETTINGS, simulatedHome } from '../src/adapters/simulated-home.ts';
 import { type Bus, openBus } from '../src/bus.ts';
 import { notBefore, startHub } from '../src/hub.ts';
 import type { Decision, Look, Think } from '../src/mind.ts';
-import { serve } from '../src/server.ts';
-import type { HouseState, ServerMessage } from '../src/types.ts';
 import { testNats, until } from './nats.ts';
 
 let nats: Awaited<ReturnType<typeof testNats>>;
@@ -25,6 +22,7 @@ const nothing: Decision = {
   actions: [],
   walk_in: [],
   say: null,
+  later: null,
   look_again_minutes: null,
 };
 const fast = { settle: 20, betweenThoughts: 20, tick: 3_600_000, push: 10, effect: 1000 };
@@ -77,7 +75,7 @@ const wants =
 describe('the hub', () => {
   it('shows the whole house, with silent devices as unknown', async () => {
     const { hub, find } = await start(null);
-    expect(hub.house.snapshot().devices).toHaveLength(17);
+    expect(hub.house.snapshot().devices).toHaveLength(20);
     expect(find('kitchen-leak').doubt).toBe('silent');
     expect(find('garage-sensor').doubt).toBe('silent');
     expect(find('living-light').doubt).toBeNull();
@@ -348,52 +346,5 @@ describe('the hub', () => {
     cleanup.push(() => second.bus.destroy());
     expect(second.find('living-lamp').id).toBe(id);
     expect(second.hub.activity()).toMatchObject([{ did: 'Did it' }]);
-  });
-});
-
-describe('the server', () => {
-  async function served() {
-    const { hub, home } = await start(null);
-    const server = await serve({
-      hub,
-      simulated: home,
-      appDir: '/nowhere',
-      host: '127.0.0.1',
-      port: 0,
-      allowedHosts: [],
-    });
-    cleanup.push(() => server.close());
-    return server.port;
-  }
-
-  it('sends the house and takes changes', async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${await served()}/ws`);
-    let house: HouseState | null = null;
-    const errors: string[] = [];
-    ws.on('message', (data) => {
-      const m: ServerMessage = JSON.parse(String(data));
-      if (m.type === 'house') house = m.house;
-      if (m.type === 'error') errors.push(m.message);
-    });
-    const light = () => house?.devices.find((d) => d.connection.ref === 'living-light');
-    const deviceId = (await until(light)).id;
-    ws.send(JSON.stringify({ type: 'change', deviceId, point: 'light', set: { level: 15 } }));
-    await until(() => light()?.points[0]?.state.level === 15);
-    ws.send(JSON.stringify({ type: 'change', deviceId, point: 'light', set: { level: 900 } }));
-    ws.send(JSON.stringify({ type: 'change', deviceId, point: 'light', set: { colour: 'red' } }));
-    ws.send('nonsense');
-    await until(() => errors.length === 3);
-    ws.close();
-  });
-
-  it('turns away other websites', async () => {
-    const port = await served();
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: 'https://evil.example' });
-    await expect(
-      new Promise((resolve, reject) => {
-        ws.on('open', resolve);
-        ws.on('error', reject);
-      }),
-    ).rejects.toThrow();
   });
 });

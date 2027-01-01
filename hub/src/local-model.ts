@@ -5,6 +5,9 @@ import { Decision, SYSTEM, type Think } from './mind.ts';
 
 const MAX_TOKENS = 4000;
 
+/** Asks the model one thing and checks that the answer has the wanted shape. */
+export type Answer = <T>(task: string, text: string, shape: z.ZodType<T>) => Promise<T>;
+
 const HOME = new BlockList();
 for (const [net, bits] of [
   ['127.0.0.0', 8],
@@ -21,10 +24,10 @@ HOME.addSubnet('fc00::', 7, 'ipv6');
 HOME.addSubnet('fe80::', 10, 'ipv6');
 
 /** The state of the house must not leave the home, so any other address is refused. */
-async function assertAtHome(url: URL) {
-  const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ''), { all: true });
+export async function assertAtHome(host: string) {
+  const addresses = await lookup(host.replace(/^\[|\]$/g, ''), { all: true });
   if (!addresses.every((a) => HOME.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4')))
-    throw new Error(`${url.hostname} is outside the home network, so nothing was sent to it`);
+    throw new Error(`${host} is outside the home network, so nothing was sent to it`);
 }
 
 const Reply = z.object({
@@ -45,12 +48,12 @@ export function localModel(options: {
   timeoutMs?: number;
   /** Less effort is faster, on models that know this setting. */
   effort?: string;
-}): { think: Think; check: () => Promise<void> } {
+}): { think: Think; check: () => Promise<void>; answer: Answer } {
   const url = new URL(`${options.url.replace(/\/$/, '')}/chat/completions`);
-  const { $schema: _, ...schema } = z.toJSONSchema(Decision);
-  // Servers enforce the schema, but many do not show it to the model, so the prompt has it too.
-  const system = `${SYSTEM}\n\nAnswer with one JSON object that matches this schema, and nothing else:\n${JSON.stringify(schema)}`;
-  async function decide(text: string, signal: AbortSignal) {
+  async function once<T>(task: string, text: string, shape: z.ZodType<T>, signal: AbortSignal): Promise<T> {
+    const { $schema: _, ...schema } = z.toJSONSchema(shape);
+    // Servers enforce the schema, but many do not show it to the model, so the prompt has it too.
+    const system = `${task}\n\nAnswer with one JSON object that matches this schema, and nothing else:\n${JSON.stringify(schema)}`;
     const response = await fetch(url, {
       method: 'POST',
       // A redirect could lead out of the home.
@@ -68,7 +71,7 @@ export function localModel(options: {
           { role: 'system', content: system },
           { role: 'user', content: text },
         ],
-        response_format: { type: 'json_schema', json_schema: { name: 'decision', strict: true, schema } },
+        response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } },
       }),
     });
     if (!response.ok) throw new Error(`the model server said ${response.status}`);
@@ -77,22 +80,24 @@ export function localModel(options: {
       throw new Error(`the model gave no usable answer (${choice?.finish_reason})`);
     // Some servers leave a model's thinking, as Qwen writes it, in front of the answer.
     const answer = choice.message.content.split('</think>').at(-1) ?? '';
-    return Decision.parse(JSON.parse(answer));
+    return shape.parse(JSON.parse(answer));
   }
 
-  const think: Think = async ({ text }) => {
-    await assertAtHome(url);
+  const answer: Answer = async (task, text, shape) => {
+    await assertAtHome(url.hostname);
     const signal = AbortSignal.timeout(options.timeoutMs ?? 45_000);
     try {
-      return await decide(text, signal);
+      return await once(task, text, shape, signal);
     } catch (error) {
       if (signal.aborted) throw new Error('the model took too long');
       console.warn('The model gave no usable answer, trying once more:', error);
-      return decide(text, signal);
+      return once(task, text, shape, signal);
     }
   };
+  const think: Think = ({ text }) => answer(SYSTEM, text, Decision);
   return {
     think,
+    answer,
     /** Servers differ in what they support, so this tries a decision about an empty, made-up house. */
     check: async () => {
       await think({ text: 'HOUSE\nEmpty. This is a connection test. Do nothing.', handles: new Map() });

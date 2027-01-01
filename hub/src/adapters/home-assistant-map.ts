@@ -1,4 +1,4 @@
-import type { DeviceReport, Kind, Point, Surroundings, Value } from '../types.ts';
+import type { Change, DeviceReport, Kind, Point, Surroundings, Value } from '../types.ts';
 
 /** The parts of Home Assistant's answers that Homehub uses. */
 export interface HaState {
@@ -45,7 +45,9 @@ const CONTROLS: Record<string, Kind> = {
   valve: 'valve',
   siren: 'alarm',
   media_player: 'media',
-  fan: 'switch',
+  fan: 'fan',
+  event: 'button',
+  input_boolean: 'switch',
   vacuum: 'other',
 };
 const BINARY: Record<string, Kind> = {
@@ -82,17 +84,100 @@ function stateOf(kind: Kind, domain: string, s: HaState): Record<string, Value> 
   else if (kind === 'light') {
     pairs.on = s.state === 'on';
     pairs.level = percent(a.brightness, 255);
+    pairs.kelvin = num(a.color_temp_kelvin);
+    pairs.color = Array.isArray(a.rgb_color) && a.color_mode !== 'color_temp' ? hex(a.rgb_color) : undefined;
   } else if (kind === 'switch') pairs.on = s.state === 'on';
-  else if (kind === 'climate') {
+  else if (kind === 'fan') {
+    pairs.on = s.state === 'on';
+    pairs.level = num(a.percentage);
+  } else if (kind === 'button') pairs.value = text(a.event_type);
+  else if (kind === 'media') {
+    pairs.value = s.state;
+    pairs.playing = s.state === 'playing';
+    pairs.volume = percent(a.volume_level, 1);
+  } else if (kind === 'climate') {
+    pairs.mode = s.state;
     pairs.value = s.state;
     pairs.target = num(a.temperature);
     pairs.current = num(a.current_temperature);
   } else if (kind === 'lock') pairs.locked = s.state === 'locked';
   else if (kind === 'cover' || kind === 'garage') {
     pairs.value = s.state;
-    pairs.level = num(a.current_position);
+    // A cover without a position can still only be open or closed.
+    pairs.level = num(a.current_position) ?? { open: 100, closed: 0 }[s.state];
   } else pairs.value = s.state;
   return Object.fromEntries(Object.entries(pairs).filter((p): p is [string, Value] => p[1] !== undefined));
+}
+
+const hex = (rgb: unknown[]) =>
+  `#${rgb
+    .slice(0, 3)
+    .map((n) => Math.round(Number(n)).toString(16).padStart(2, '0'))
+    .join('')}`;
+
+function abilities(kind: Kind, { attributes: a }: HaState): Point['can'] {
+  if (kind === 'climate' && Array.isArray(a.hvac_modes)) return { modes: a.hvac_modes.map(String) };
+  if (kind !== 'light' || !Array.isArray(a.supported_color_modes)) return undefined;
+  const modes = a.supported_color_modes;
+  const color = modes.some((m) => ['hs', 'rgb', 'rgbw', 'rgbww', 'xy'].includes(m));
+  const white = modes.includes('color_temp');
+  if (!color && !white) return undefined;
+  return {
+    ...(color && { color }),
+    ...(white && { kelvin: [num(a.min_color_temp_kelvin) ?? 2200, num(a.max_color_temp_kelvin) ?? 6500] }),
+  };
+}
+
+/** The services that make a change. Most changes are one call, and a light takes all its parts at once. */
+export function toServices(
+  state: HaState,
+  set: Change,
+): { service: string; data: Record<string, unknown> }[] {
+  const domain = state.entity_id.split('.')[0] ?? '';
+  const calls: { service: string; data: Record<string, unknown> }[] = [];
+  const add = (name: string, data: Record<string, unknown> = {}) =>
+    calls.push({ service: `${domain}.${name}`, data });
+  switch (domain) {
+    case 'light':
+      if (set.on === false || set.level === 0) add('turn_off');
+      else
+        add('turn_on', {
+          ...(set.level !== undefined && { brightness_pct: set.level }),
+          ...(set.kelvin !== undefined && { color_temp_kelvin: set.kelvin }),
+          ...(set.color !== undefined && {
+            rgb_color: [1, 3, 5].map((i) => Number.parseInt(set.color?.slice(i, i + 2) ?? '0', 16)),
+          }),
+        });
+      break;
+    case 'switch':
+    case 'input_boolean':
+      add(set.on ? 'turn_on' : 'turn_off');
+      break;
+    case 'fan':
+      if (set.on === false) add('turn_off');
+      else if (set.level !== undefined) add('set_percentage', { percentage: set.level });
+      else add('turn_on');
+      break;
+    case 'climate':
+      if (set.mode !== undefined) add('set_hvac_mode', { hvac_mode: set.mode });
+      if (set.target !== undefined) add('set_temperature', { temperature: set.target });
+      break;
+    case 'cover':
+      if (set.level === 0) add('close_cover');
+      else if (set.level === 100) add('open_cover');
+      else if (set.level !== undefined && typeof state.attributes.current_position === 'number')
+        add('set_cover_position', { position: set.level });
+      break;
+    case 'lock':
+      add(set.locked ? 'lock' : 'unlock');
+      break;
+    case 'media_player':
+      if (set.volume !== undefined) add('volume_set', { volume_level: set.volume / 100 });
+      if (set.playing !== undefined) add(set.playing ? 'media_play' : 'media_pause');
+      break;
+  }
+  if (!calls.length) throw new Error('Home Assistant cannot do that with this device');
+  return calls;
 }
 
 export function toPoint(s: HaState, deviceName: string): Point | null {
@@ -100,6 +185,7 @@ export function toPoint(s: HaState, deviceName: string): Point | null {
   const kind = kindOf(domain, text(s.attributes.device_class));
   if (!kind) return null;
   const known = s.state !== 'unknown' && s.state !== 'unavailable';
+  const can = abilities(kind, s);
   const full = text(s.attributes.friendly_name) ?? s.entity_id;
   const name = full.startsWith(`${deviceName} `) ? full.slice(deviceName.length + 1) : full;
   return {
@@ -109,7 +195,9 @@ export function toPoint(s: HaState, deviceName: string): Point | null {
     unit: text(s.attributes.unit_of_measurement),
     state: known ? stateOf(kind, domain, s) : {},
     known,
-    changedAt: s.last_changed,
+    ...(can && { can }),
+    // A button has no state. Its entity holds the time of the last press.
+    changedAt: kind === 'button' && !Number.isNaN(Date.parse(s.state)) ? s.state : s.last_changed,
     ...(s.automatic && { changedBy: 'automation' as const }),
   };
 }
@@ -143,6 +231,29 @@ export function deviceEntities({ devices, entities }: Registry): Map<string, HaE
     result.set(e.device_id, [...(result.get(e.device_id) ?? []), e]);
   }
   return result;
+}
+
+const LOOSE = /^(input_boolean|binary_sensor|sensor|light|switch|climate|cover|media_player|lock|fan)\./;
+/** Entities without a device: helpers, groups and calculated sensors. Dashboards and automations use them. */
+export const isLoose = (s: HaState, { entities }: Registry, owned: Map<string, string>) => {
+  if (!LOOSE.test(s.entity_id) || owned.has(s.entity_id)) return false;
+  const entry = entities.find((e) => e.entity_id === s.entity_id);
+  return !entry?.device_id && !entry?.hidden_by;
+};
+
+export function looseReport(s: HaState): DeviceReport | null {
+  const name = text(s.attributes.friendly_name) ?? s.entity_id;
+  const point = toPoint(s, name);
+  if (!point) return null;
+  return {
+    ref: s.entity_id,
+    name,
+    room: null,
+    heardAt: new Date(s.last_reported ?? s.last_updated).toISOString(),
+    noticesLoss: true,
+    virtual: true,
+    points: [point],
+  };
 }
 
 /**

@@ -102,11 +102,11 @@ afterEach(async () => {
   for (const close of open.splice(0)) await close();
 });
 
-async function connected(token = 'good') {
+async function connected(token = 'good', control = false) {
   const ha = await fakeHomeAssistant();
-  const adapter = homeAssistant({ url: ha.url, token });
+  const adapter = homeAssistant({ url: ha.url, token, control });
   const house = new House();
-  house.addLink(adapter.id, adapter.execute !== undefined);
+  house.addLink(adapter.id, adapter.execute ? 'all' : 'watch');
   const messages: AdapterMessage[] = [];
   open.push(
     () => adapter.stop(),
@@ -134,7 +134,12 @@ describe('Home Assistant', () => {
       doubt: null,
       points: [{ kind: 'light', state: { on: true, level: 50 } }],
     });
-    expect(named('Attic heating')?.points[0]?.state).toEqual({ value: 'heat', target: 20, current: 19.5 });
+    expect(named('Attic heating')?.points[0]?.state).toEqual({
+      mode: 'heat',
+      value: 'heat',
+      target: 20,
+      current: 19.5,
+    });
     expect(named('Lost plug')?.doubt).toBe('offline');
     expect(named('Shed-leak')).toMatchObject({ room: 'Shed', points: [{ kind: 'leak' }] });
     expect(house.snapshot()).toMatchObject({ people: [{ name: 'Robin', home: false }], sun: 'down' });
@@ -224,5 +229,47 @@ describe('Home Assistant', () => {
     const { ha, house } = await connected();
     for (const ws of ha.server.clients) ws.terminate();
     await until(() => house.snapshot().devices.every((d) => d.doubt === 'link-down'));
+  });
+});
+
+describe('Home Assistant, once an owner allows control', () => {
+  it('sends one service call per change, and can open Zigbee for new devices', async () => {
+    const { ha, adapter, messages } = await connected('good', true);
+    await adapter.execute?.({ ref: 'lamp', point: 'light.desk', set: { level: 40 } });
+    await adapter.execute?.({ ref: 'attic', point: 'climate.attic', set: { target: 21 } });
+    await adapter.pair?.(60);
+    const calls = ha.requests.filter((r) => r.type === 'call_service');
+    expect(calls).toMatchObject([
+      {
+        domain: 'light',
+        service: 'turn_on',
+        service_data: { brightness_pct: 40 },
+        target: { entity_id: 'light.desk' },
+      },
+      { domain: 'climate', service: 'set_temperature', service_data: { temperature: 21 } },
+      { domain: 'mqtt', service: 'publish', service_data: { payload: '{"time":60}' } },
+    ]);
+    const event = (data: object) =>
+      ha.emit('mqtt/subscribe', {
+        topic: 'zigbee2mqtt/bridge/event',
+        payload: JSON.stringify(data),
+        retain: false,
+      });
+    event({ type: 'device_joined', data: { friendly_name: '0x9', ieee_address: '0x9' } });
+    event({
+      type: 'device_interview',
+      data: {
+        friendly_name: '0x9',
+        ieee_address: '0x9',
+        status: 'successful',
+        definition: { description: 'Plug' },
+      },
+    });
+    await until(() =>
+      messages.some(
+        (m) =>
+          m.type === 'pairing' && m.pairing.found[0]?.stage === 'ready' && m.pairing.found[0].name === 'Plug',
+      ),
+    );
   });
 });
