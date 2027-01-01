@@ -121,8 +121,24 @@ export function RunList({ runs, hub, named }: { runs: Run[]; hub: Ready; named?:
   );
 }
 
+/** What an automation from elsewhere does, short enough to ask the AI for the same. */
+const describe = (a: ForeignAutomation) =>
+  [
+    `Rebuild this automation: ${a.name}.`,
+    `When: ${a.when.join(', or ')}.`,
+    a.onlyIf.length ? `Only if: ${a.onlyIf.join(', and ')}.` : '',
+    `Then: ${a.does.join(', then ')}.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 1000);
+
 function Foreign({ hub, item }: { hub: Ready; item: ForeignAutomation }) {
   const whole = item.lost.length === 0;
+  /** Without a start or anything to do, a copy would be an empty form. */
+  const some = item.copy.triggers.length > 0 && item.copy.actions.length > 0;
+  const rebuild = useTask();
+  const thinks = hub.mind && hub.mind.state !== 'off';
   const copied = hub.setup.automations.some((a) => a.name === item.copy.name);
   const list = (title: string, lines: string[]) =>
     lines.length > 0 && (
@@ -143,7 +159,9 @@ function Foreign({ hub, item }: { hub: Ready; item: ForeignAutomation }) {
           <small>{item.lastRun ? `Last ran ${ago(item.lastRun, Date.now())}` : 'Never ran'}</small>
         </span>
         {copied && <Badge tone="good">Copied</Badge>}
-        <Badge tone={whole ? 'info' : 'neutral'}>{whole ? 'Can be copied' : 'Copies in part'}</Badge>
+        <Badge tone={whole ? 'info' : 'neutral'}>
+          {whole ? 'Can be copied' : some ? 'Copies in part' : 'Needs rebuilding'}
+        </Badge>
         <Badge tone={item.on ? 'good' : 'neutral'}>{item.on ? 'On' : 'Off'}</Badge>
       </summary>
       <div className="foreign__body">
@@ -151,9 +169,31 @@ function Foreign({ hub, item }: { hub: Ready; item: ForeignAutomation }) {
         {list('Only if', item.onlyIf)}
         {list('Then', item.does)}
         {list('Homehub cannot copy this part', item.lost)}
-        <Button size="sm" icon={Copy} onClick={() => openDraft({ ...item.copy, id: newId() }, item.lost)}>
-          Open a copy in Homehub
-        </Button>
+        <div className="filters">
+          <Button size="sm" icon={Copy} onClick={() => openDraft({ ...item.copy, id: newId() }, item.lost)}>
+            Open a copy in Homehub
+          </Button>
+          {!whole && thinks && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={Bot}
+              disabled={rebuild.busy}
+              onClick={() =>
+                rebuild.run(async () => {
+                  const made = await hub.ask<{ automation: Automation; missing: string[] }>({
+                    type: 'draft-automation',
+                    wish: describe(item),
+                  });
+                  openDraft(made.automation, made.missing);
+                })
+              }
+            >
+              {rebuild.busy ? 'Thinking…' : 'Let the AI rebuild it'}
+            </Button>
+          )}
+        </div>
+        <Problem error={rebuild.error} />
       </div>
     </details>
   );

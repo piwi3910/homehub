@@ -278,7 +278,10 @@ export async function openSetup(options: {
     const found = (await hub.adapter(connection)?.dashboards?.()) ?? [];
     const results: { id: string; title: string; lost: number }[] = [];
     for (const { title, config } of found) {
-      const { dashboard, lost } = copyDashboard(title, config, hub.house.snapshot());
+      // Home Assistant calls its own one Overview, which is a page of Homehub as well.
+      const name =
+        title === 'Overview' ? (vault.connections().find((c) => c.id === connection)?.name ?? title) : title;
+      const { dashboard, lost } = copyDashboard(name, config, hub.house.snapshot());
       if (!dashboard.sections.length) continue;
       const order = Math.max(0, ...[...dashboards.values()].map((d) => d.order)) + 1;
       dashboards.set(dashboard.id, { ...dashboard, order });
