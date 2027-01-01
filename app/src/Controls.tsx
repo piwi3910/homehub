@@ -62,12 +62,15 @@ export function Controls({
   point,
   send,
   full,
+  slide,
 }: {
   device: Device;
   point: Point;
   send: (request: ClientRequest) => void;
   /** Also the finer things, such as colour. */
   full?: boolean;
+  /** Only the slider, for a tile whose icon already switches it. */
+  slide?: boolean;
 }) {
   if (!device.canAct || device.doubt || !point.known) return null;
   const change = (set: Change) => send({ type: 'change', deviceId: device.id, point: point.ref, set });
@@ -106,7 +109,7 @@ export function Controls({
               onSet={(l) => change({ level: l })}
             />
           )}
-          {toggle}
+          {!slide && toggle}
         </span>
       );
     case 'media':

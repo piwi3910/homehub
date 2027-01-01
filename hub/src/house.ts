@@ -23,7 +23,8 @@ export interface DeviceRecord {
 }
 
 export type HouseEvent =
-  | { type: 'point'; device: Device; point: Point; before: Point | null }
+  /** `ours` when Homehub asked for it. */
+  | { type: 'point'; device: Device; point: Point; before: Point | null; ours?: boolean }
   | { type: 'doubt'; device: Device; before: Doubt | null }
   | { type: 'person'; person: Person; before: boolean | null }
   | { type: 'sun'; sun: 'up' | 'down' };
@@ -111,6 +112,7 @@ export class House {
         break;
       }
       case 'pairing':
+      case 'log':
         break;
       case 'surroundings': {
         const old = this.surroundings;
@@ -162,6 +164,8 @@ export class House {
     return {
       people: all.flatMap((s) => s.people),
       sun: all.find((s) => s.sun)?.sun ?? null,
+      sunrise: all.find((s) => s.sunrise)?.sunrise ?? null,
+      sunset: all.find((s) => s.sunset)?.sunset ?? null,
       weather: all.find((s) => s.weather)?.weather ?? null,
     };
   }

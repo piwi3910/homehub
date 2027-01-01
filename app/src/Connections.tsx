@@ -1,12 +1,11 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { ConnectionType, Mode } from '../../hub/src/config.ts';
 import type { ConnectionView } from '../../hub/src/types.ts';
-import { Badge, Button } from './azrty/ui.tsx';
+import { Button } from './azrty/ui.tsx';
 import type { Ready } from './hub.ts';
-import { Confirm, Field, IconButton, Input, Modal, Problem, Select, useTask } from './parts.tsx';
+import { Field, Input, Modal, Problem, Select, useTask } from './parts.tsx';
 
-const TYPES: Record<ConnectionType, string> = {
+export const TYPES: Record<ConnectionType, string> = {
   'home-assistant': 'Home Assistant',
   zigbee2mqtt: 'Zigbee2MQTT',
   shelly: 'Shelly',
@@ -18,7 +17,7 @@ export const MODES: [Mode, string][] = [
   ['people', 'People may control'],
   ['all', 'People and the AI may control'],
 ];
-const MODE_HINT: Record<Mode, string> = {
+export const MODE_HINT: Record<Mode, string> = {
   watch: 'Homehub reads and changes nothing. The AI and automations show what they would do.',
   people: 'You and your automations can change things. The AI only shows what it would do.',
   all: 'The AI acts by itself within its limits. It still asks about locks, garage doors and alarms.',
@@ -129,63 +128,5 @@ export function ConnectionForm({
         </Field>
       )}
     </Modal>
-  );
-}
-
-export function Connections({ hub }: { hub: Ready }) {
-  const [edit, setEdit] = useState<ConnectionView | null>(null);
-  const [remove, setRemove] = useState<ConnectionView | null>(null);
-  return (
-    <section className="az-card az-set-section">
-      <div className="az-set-section__head">
-        <h2 className="az-set-section__title">Connections</h2>
-        <p className="az-set-section__desc">
-          Where Homehub gets its devices from, and what it may do there. A new connection only watches until
-          you decide otherwise.
-        </p>
-      </div>
-      <div className="az-set-section__body">
-        {hub.setup.connections.map((c) => {
-          const link = hub.house.links[c.id];
-          return (
-            <div className="az-set-row" key={c.id}>
-              <span className="az-set-row__text">
-                <span className="az-set-row__label">
-                  {c.name}{' '}
-                  <Badge tone={link?.up ? 'good' : 'bad'}>{link?.up ? 'Connected' : 'Not connected'}</Badge>
-                </span>
-                <span className="az-set-row__desc">
-                  {[TYPES[c.type], c.address, `${c.devices} devices`, !link?.up && link?.detail]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-                <span className="az-set-row__desc">{MODE_HINT[c.mode]}</span>
-              </span>
-              <span className="az-set-row__control">
-                <IconButton icon={Trash2} label={`Remove ${c.name}`} onClick={() => setRemove(c)} />
-                <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setEdit(c)}>
-                  Change
-                </Button>
-              </span>
-            </div>
-          );
-        })}
-      </div>
-      <div className="az-set-section__foot">
-        <a className="az-btn az-btn--secondary az-btn--sm" href="#/add">
-          <Plus size={13} aria-hidden /> Add a connection
-        </a>
-      </div>
-      {edit && <ConnectionForm hub={hub} start={edit} onClose={() => setEdit(null)} />}
-      {remove && (
-        <Confirm
-          title={`Remove ${remove.name}?`}
-          text={`Homehub forgets its ${remove.devices} devices, with their names and rooms here. The devices themselves are not touched.`}
-          yes="Remove"
-          run={() => hub.ask({ type: 'remove-connection', id: remove.id })}
-          onClose={() => setRemove(null)}
-        />
-      )}
-    </section>
   );
 }

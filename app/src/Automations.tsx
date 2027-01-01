@@ -1,51 +1,56 @@
 import {
-  ArrowDown,
-  ArrowUp,
+  AlarmClock,
   Bot,
   CircleCheck,
   CircleX,
   Copy,
   Eye,
-  Minus,
+  Hand,
+  type LucideIcon,
+  Hourglass,
   Play,
   Plus,
-  Square,
-  Trash2,
+  Power,
+  Radio,
+  Repeat,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  Unplug,
+  User,
   Workflow,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { Action, Automation, Condition, Run, Trigger } from '../../hub/src/config.ts';
+import type { Automation, Run, Trigger } from '../../hub/src/config.ts';
+import { upcoming } from '../../hub/src/logic.ts';
 import { automationText } from '../../hub/src/sentences.ts';
-import type { ForeignAutomation, Point } from '../../hub/src/types.ts';
-import { Alert, Badge, Button, EmptyState, Switch, type Tone } from './azrty/ui.tsx';
-import {
-  ChangeEditor,
-  DaysEditor,
-  firstChange,
-  firstTest,
-  settable,
-  TestEditor,
-  testable,
-  Wish,
-} from './editors.tsx';
+import type { ForeignAutomation } from '../../hub/src/types.ts';
+import { Badge, Button, EmptyState, Switch, type Tone } from './azrty/ui.tsx';
+import { blank, openDraft } from './draft.ts';
+import { Wish } from './editors.tsx';
 import type { Ready } from './hub.ts';
-import {
-  type Choice,
-  choices,
-  Confirm,
-  Field,
-  IconButton,
-  Input,
-  NumberInput,
-  newId,
-  PageHead,
-  Problem,
-  Select,
-  Tabs,
-  TargetSelect,
-  useTask,
-} from './parts.tsx';
+import { IconButton, Input, newId, PageHead, Problem, Select, Tabs, useTask } from './parts.tsx';
+import { Chip } from './tiles.tsx';
 import { ago, moment } from './words.ts';
+
+const TRIGGER_ICON: Record<Trigger['type'] | 'hand', LucideIcon> = {
+  state: Zap,
+  changed: SlidersHorizontal,
+  button: Radio,
+  time: AlarmClock,
+  sun: Sun,
+  every: Repeat,
+  start: Power,
+  person: User,
+  silent: Unplug,
+  hand: Hand,
+};
+const namesOf = (hub: Ready) => ({
+  house: hub.house,
+  scenes: hub.setup.scenes,
+  automations: hub.setup.automations,
+});
 
 const RESULT: Record<Run['result'], { label: string; tone: Tone }> = {
   running: { label: 'Running', tone: 'info' },
@@ -56,68 +61,123 @@ const RESULT: Record<Run['result'], { label: string; tone: Tone }> = {
   stopped: { label: 'Stopped', tone: 'neutral' },
 };
 
-/** What the editor opens with, when it does not come from the hub. It is lost on a reload, as unsaved work is. */
-let draft: { automation: Automation; missing: string[] } | null = null;
-function openDraft(automation: Automation, missing: string[] = []) {
-  draft = { automation, missing };
-  location.hash = '#/automation/new';
-}
-const blank = (): Automation => ({
-  id: newId(),
-  name: '',
-  on: true,
-  triggers: [],
-  match: 'all',
-  conditions: [],
-  actions: [],
-  again: 'restart',
-  from: 'you',
-});
+const secondsText = (ms: number) =>
+  ms < 1000
+    ? `${Math.round(ms)} ms`
+    : ms < 60_000
+      ? `${(ms / 1000).toFixed(1)} s`
+      : `${Math.round(ms / 60_000)} min`;
 
-const namesOf = (hub: Ready) => ({
-  house: hub.house,
-  scenes: hub.setup.scenes,
-  automations: hub.setup.automations,
-});
-
+/** Runs in one line each. Every line opens its steps. */
 export function RunList({ runs, hub, named }: { runs: Run[]; hub: Ready; named?: boolean }) {
   return (
-    <ol className="activity">
+    <ol className="runs">
       {runs.map((run) => {
         const result = RESULT[run.result];
         const name =
           hub.setup.automations.find((a) => a.id === run.automationId)?.name ?? 'Removed automation';
         return (
           <li key={run.id}>
-            <time dateTime={run.at}>{moment(run.at)}</time>
-            <div className="activity__body">
-              <strong>{named ? name : run.because}</strong>
-              {named && <p>{run.because}</p>}
-              <ul className="steps">
-                {run.steps.map((step, i) => (
-                  <li key={i}>
-                    {step.ok ? (
-                      run.result === 'would' ? (
-                        <Eye size={13} aria-label="Would do" />
-                      ) : (
-                        <CircleCheck size={13} aria-label="Worked" />
-                      )
-                    ) : (
-                      <CircleX size={13} aria-label="Did not work" />
-                    )}
-                    {step.text}
-                    {step.detail && <small>{step.detail}</small>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="activity__side">
+            <a href={`#/run/${run.id}`}>
+              <time dateTime={run.at}>{moment(run.at)}</time>
+              <span className="runs__text">
+                <strong>{named ? name : run.because}</strong>
+                <small>{named ? run.because : run.steps.map((s) => s.text).join(', ') || 'No steps'}</small>
+              </span>
+              <small>{run.took === undefined ? '' : secondsText(run.took)}</small>
               <Badge tone={result.tone}>{result.label}</Badge>
-            </div>
+            </a>
           </li>
         );
       })}
     </ol>
+  );
+}
+
+/** One run from its start to its end: why, what was true, and every step with its time. */
+export function RunPage({ hub, id }: { hub: Ready; id: string }) {
+  const run = hub.setup.runs.find((r) => r.id === id);
+  if (!run)
+    return <EmptyState icon={Play} title="This run is not here" text="Homehub keeps the latest runs only." />;
+  const automation = hub.setup.automations.find((a) => a.id === run.automationId);
+  const result = RESULT[run.result];
+  return (
+    <>
+      {automation && (
+        <a className="more backlink" href={`#/automation/${automation.id}`}>
+          Open {automation.name}
+        </a>
+      )}
+      <PageHead
+        title={automation?.name ?? 'Removed automation'}
+        text={`${moment(run.at)}${run.took === undefined ? '' : ` · took ${secondsText(run.took)}`}`}
+      >
+        <Badge tone={result.tone}>{result.label}</Badge>
+        {automation && (
+          <Button
+            variant="secondary"
+            icon={Play}
+            onClick={async () => {
+              await hub.ask({ type: 'run-automation', id: automation.id }).catch(() => null);
+              location.hash = '#/automations/runs';
+            }}
+          >
+            Run again
+          </Button>
+        )}
+      </PageHead>
+      <section className="az-card panel">
+        <ol className="trace">
+          <li>
+            <Zap size={15} className="ink hue-amber" aria-hidden />
+            <span>
+              <strong>{run.because}</strong>
+              <small>This started it</small>
+            </span>
+          </li>
+          {run.checks?.map((c, i) => (
+            <li key={`c${i}`}>
+              {c.ok ? (
+                <CircleCheck size={15} className="ink hue-mint" aria-label="True" />
+              ) : (
+                <CircleX size={15} className="ink hue-red" aria-label="Not true" />
+              )}
+              <span>
+                <strong>{c.text}</strong>
+                <small>{c.ok ? 'Was true' : 'Was not true'}</small>
+              </span>
+            </li>
+          ))}
+          {run.steps.map((s, i) => (
+            <li key={i} style={{ marginLeft: (s.depth ?? 0) * 24 }}>
+              {!s.ok ? (
+                <CircleX size={15} className="ink hue-red" aria-label="Did not work" />
+              ) : run.result === 'running' && i === run.steps.length - 1 ? (
+                <Hourglass size={15} className="ink hue-sky" aria-label="Busy" />
+              ) : run.result === 'would' ? (
+                <Eye size={15} className="ink hue-sky" aria-label="Would do" />
+              ) : (
+                <CircleCheck size={15} className="ink hue-mint" aria-label="Worked" />
+              )}
+              <span>
+                <strong>{s.text}</strong>
+                {s.detail && <small>{s.detail}</small>}
+              </span>
+              {s.at && (
+                <time>
+                  {new Date(s.at).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                  {s.took !== undefined && s.took >= 100 && ` · ${secondsText(s.took)}`}
+                </time>
+              )}
+            </li>
+          ))}
+        </ol>
+      </section>
+    </>
   );
 }
 
@@ -206,7 +266,6 @@ export function AutomationsPage({ hub, part }: { hub: Ready; part: string | null
   const load = useTask();
   const [filter, setFilter] = useState('');
   const sources = setup.connections.filter((c) => c.canImport);
-  const names = namesOf(hub);
   const tab = part === 'runs' || part === 'elsewhere' ? part : '';
   useEffect(() => {
     if (tab === 'elsewhere' && !hub.foreign && owner) load.run(() => hub.ask({ type: 'load-foreign' }));
@@ -236,7 +295,7 @@ export function AutomationsPage({ hub, part }: { hub: Ready; part: string | null
       />
       {tab === 'runs' ? (
         setup.runs.length ? (
-          <section className="az-card panel">
+          <section className="az-card">
             <RunList runs={setup.runs} hub={hub} named />
           </section>
         ) : (
@@ -298,39 +357,7 @@ export function AutomationsPage({ hub, part }: { hub: Ready; part: string | null
             </section>
           )}
           {setup.automations.length ? (
-            <div className="stack">
-              {setup.automations.map((a) => {
-                const last = setup.runs.find((r) => r.automationId === a.id);
-                return (
-                  <article className="az-card row" key={a.id}>
-                    <div className="row__main">
-                      <a href={`#/automation/${a.id}`}>{a.name}</a>
-                      <small>{automationText(a, names)}</small>
-                      <small>
-                        {last
-                          ? `${RESULT[last.result].label} ${ago(last.at, Date.now())}: ${last.because}`
-                          : 'Has not run yet'}
-                      </small>
-                    </div>
-                    {a.from === 'ai' && <Badge icon={Bot}>Drafted by the AI</Badge>}
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={Play}
-                      onClick={() => hub.send({ type: 'run-automation', id: a.id })}
-                    >
-                      Run now
-                    </Button>
-                    <Switch
-                      label={a.name}
-                      checked={a.on}
-                      disabled={!owner}
-                      onChange={(e) => hub.send({ type: 'turn-automation', id: a.id, on: e.target.checked })}
-                    />
-                  </article>
-                );
-              })}
-            </div>
+            <OwnList hub={hub} />
           ) : (
             <EmptyState
               icon={Workflow}
@@ -344,597 +371,101 @@ export function AutomationsPage({ hub, part }: { hub: Ready; part: string | null
   );
 }
 
-const TRIGGERS: [Trigger['type'], string][] = [
-  ['state', 'Something changes'],
-  ['button', 'A button is pressed'],
-  ['time', 'At a time'],
-  ['sun', 'Sunrise or sunset'],
-  ['person', 'Someone comes or goes'],
-  ['silent', 'A device goes silent'],
-];
-const CONDITIONS: [Condition['type'], string][] = [
-  ['state', 'The state of something'],
-  ['time', 'A time of day'],
-  ['sun', 'Day or night'],
-  ['people', 'Who is home'],
-];
-const ACTIONS: [Action['type'], string][] = [
-  ['change', 'Change a device'],
-  ['scene', 'Start a scene'],
-  ['notify', 'Tell me something'],
-  ['wait', 'Wait'],
-  ['ai', 'Let the AI decide'],
-  ['automation', 'Turn an automation on or off'],
-];
-
-function Steps<T>({
-  items,
-  onChange,
-  render,
-  ordered,
-}: {
-  items: T[];
-  onChange: (items: T[]) => void;
-  render: (item: T, put: (item: T) => void) => React.ReactNode;
-  ordered?: boolean;
-}) {
-  const move = (from: number, to: number) => {
-    const next = [...items];
-    next.splice(to, 0, ...next.splice(from, 1));
-    onChange(next);
-  };
-  return items.map((item, i) => (
-    <div className="editor__item" key={i}>
-      <div className="editor__fields">{render(item, (next) => onChange(items.with(i, next)))}</div>
-      {ordered && (
-        <>
-          <IconButton icon={ArrowUp} label="Earlier" disabled={i === 0} onClick={() => move(i, i - 1)} />
-          <IconButton
-            icon={ArrowDown}
-            label="Later"
-            disabled={i === items.length - 1}
-            onClick={() => move(i, i + 1)}
-          />
-        </>
-      )}
-      <IconButton icon={Minus} label="Remove" onClick={() => onChange(items.toSpliced(i, 1))} />
-    </div>
-  ));
-}
-
-const Adder = <T extends string>({
-  label,
-  options,
-  onAdd,
-}: {
-  label: string;
-  options: [T, string][];
-  onAdd: (type: T) => void;
-}) => (
-  <span className="adder">
-    <Select
-      aria-label={label}
-      value=""
-      options={[['', label], ...options]}
-      onChange={(e) => e.target.value && onAdd(e.target.value as T)}
-    />
-  </span>
-);
-
-export function AutomationPage({ hub, id }: { hub: Ready; id: string }) {
-  const saved = hub.setup.automations.find((a) => a.id === id);
-  const start = id === 'new' ? draft : saved ? { automation: saved, missing: [] } : null;
-  if (!start)
-    return (
-      <EmptyState
-        icon={Workflow}
-        title="This automation is not here"
-        text="It was removed, or never saved."
-      />
-    );
-  return (
-    <Editor
-      key={start.automation.id}
-      hub={hub}
-      start={start.automation}
-      missing={start.missing}
-      isNew={!saved}
-    />
-  );
-}
-
-function Editor({
-  hub,
-  start,
-  missing,
-  isNew,
-}: {
-  hub: Ready;
-  start: Automation;
-  missing: string[];
-  isNew: boolean;
-}) {
-  const [a, setA] = useState(start);
-  const [removing, setRemoving] = useState(false);
-  const task = useTask();
-  const { house, setup } = hub;
+/** The automations of this home, by group, with what comes next and what happened last. */
+function OwnList({ hub }: { hub: Ready }) {
+  const [text, setText] = useState('');
+  const [show, setShow] = useState('all');
+  const { setup, house } = hub;
   const owner = setup.me.role === 'owner';
-  const put = (part: Partial<Automation>) => setA((old) => ({ ...old, ...part }));
-  const first = (fits: (point: Point) => boolean): Choice | undefined =>
-    [...choices(house, fits).values()].flat()[0];
   const names = namesOf(hub);
-  const runs = setup.runs.filter((r) => r.automationId === a.id);
-  const changed = isNew || JSON.stringify(a) !== JSON.stringify(start);
-
-  function addTrigger(type: Trigger['type']) {
-    const thing = first(testable);
-    const button = first((p) => p.kind === 'button');
-    const made: Trigger | null =
-      type === 'state'
-        ? thing
-          ? { type, target: thing.target, test: firstTest(thing.point), forMinutes: 0 }
-          : null
-        : type === 'button'
-          ? button
-            ? { type, target: button.target }
-            : null
-          : type === 'time'
-            ? { type, at: '07:00' }
-            : type === 'sun'
-              ? { type, is: 'down' }
-              : type === 'person'
-                ? { type, who: 'first', does: 'arrives' }
-                : { type, deviceId: null };
-    if (made) put({ triggers: [...a.triggers, made] });
-    else task.run(async () => Promise.reject(new Error('This home has nothing like that yet')));
-  }
-  function addCondition(type: Condition['type']) {
-    const thing = first(testable);
-    const made: Condition | null =
-      type === 'state'
-        ? thing
-          ? { type, target: thing.target, test: firstTest(thing.point) }
-          : null
-        : type === 'time'
-          ? { type, from: '22:00', to: '06:00' }
-          : type === 'sun'
-            ? { type, is: 'down' }
-            : { type, are: 'home' };
-    if (made) put({ conditions: [...a.conditions, made] });
-  }
-  function addAction(type: Action['type']) {
-    const thing = first(settable);
-    const [scene] = setup.scenes;
-    const other = setup.automations.find((x) => x.id !== a.id);
-    const made: Action | null =
-      type === 'change'
-        ? thing
-          ? { type, target: thing.target, set: firstChange(thing.point) }
-          : null
-        : type === 'scene'
-          ? scene
-            ? { type, sceneId: scene.id }
-            : null
-          : type === 'wait'
-            ? { type, minutes: 5 }
-            : type === 'notify'
-              ? { type, text: '' }
-              : type === 'ai'
-                ? { type, wish: '' }
-                : other
-                  ? { type, automationId: other.id, on: true }
-                  : null;
-    if (made) put({ actions: [...a.actions, made] });
-    else
-      task.run(async () =>
-        Promise.reject(new Error(type === 'scene' ? 'Make a scene first' : 'There is nothing to choose yet')),
-      );
-  }
-
-  const save = () =>
-    task.run(async () => {
-      await hub.ask({ type: 'save-automation', automation: a });
-      draft = null;
-      location.hash = '#/automations';
-    });
-
+  const next = new Map(upcoming(setup.automations, house, Date.now()).map((u) => [u.automation.id, u.at]));
+  const last = (id: string) => setup.runs.find((r) => r.automationId === id);
+  const wanted = text.trim().toLowerCase();
+  const found = setup.automations.filter(
+    (a) =>
+      `${a.name} ${a.group} ${a.note} ${automationText(a, names)}`.toLowerCase().includes(wanted) &&
+      (show === 'all' ||
+        (show === 'on' && a.on) ||
+        (show === 'off' && !a.on) ||
+        (show === 'failed' && last(a.id)?.result === 'failed')),
+  );
+  const groups = [...Map.groupBy(found, (a) => a.group)].sort(
+    ([a], [b]) => Number(!a) - Number(!b) || a.localeCompare(b),
+  );
   return (
     <>
-      <PageHead
-        title={isNew ? 'New automation' : start.name}
-        text={a.actions.length ? automationText(a, names) : undefined}
-      >
-        {!isNew && owner && (
-          <Button variant="ghost" icon={Trash2} onClick={() => setRemoving(true)}>
-            Remove
-          </Button>
-        )}
-        {!isNew && (
-          <Button
-            variant="secondary"
-            icon={Play}
-            onClick={() => hub.send({ type: 'run-automation', id: a.id })}
-          >
-            Run now
-          </Button>
-        )}
-        {owner && (
-          <Button onClick={save} disabled={task.busy || !changed}>
-            Save
-          </Button>
-        )}
-      </PageHead>
-      {missing.length > 0 && (
-        <Alert tone="warn" title="Some of it could not be included">
-          {missing.join('. ')}.
-        </Alert>
-      )}
-      <Problem error={task.error} />
-      <fieldset className="editor" disabled={!owner}>
-        <section className="az-card panel editor__head">
-          <Field label="Name">
-            <Input
-              value={a.name}
-              maxLength={80}
-              placeholder="Hall light at night"
-              onChange={(e) => put({ name: e.target.value })}
-            />
-          </Field>
-          <label className="tick">
-            <input type="checkbox" checked={a.on} onChange={(e) => put({ on: e.target.checked })} />
-            Turned on
-          </label>
-        </section>
-
-        <section className="az-card panel">
-          <h2 className="type-h2">When any of these happens</h2>
-          <Steps
-            items={a.triggers}
-            onChange={(triggers) => put({ triggers })}
-            render={(t, set) => <TriggerFields hub={hub} trigger={t} onChange={set} />}
+      <div className="filters">
+        <span className="az-input-wrap az-input-wrap--icon">
+          <Search size={15} className="az-icon" aria-hidden />
+          <input
+            className="az-input"
+            type="search"
+            aria-label="Find an automation"
+            placeholder="Find by name, device or what it does"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
           />
-          <Adder label="Add a trigger" options={TRIGGERS} onAdd={addTrigger} />
-        </section>
-
-        <section className="az-card panel">
-          <h2 className="type-h2">Only if</h2>
-          {a.conditions.length > 1 && (
-            <Select
-              aria-label="How many must be true"
-              value={a.match}
-              options={[
-                ['all', 'All of these are true'],
-                ['any', 'At least one of these is true'],
-              ]}
-              onChange={(e) => put({ match: e.target.value as Automation['match'] })}
-            />
-          )}
-          <Steps
-            items={a.conditions}
-            onChange={(conditions) => put({ conditions })}
-            render={(c, set) => <ConditionFields hub={hub} condition={c} onChange={set} />}
-          />
-          <Adder label="Add a condition" options={CONDITIONS} onAdd={addCondition} />
-        </section>
-
-        <section className="az-card panel">
-          <h2 className="type-h2">Do this, in order</h2>
-          <Steps
-            ordered
-            items={a.actions}
-            onChange={(actions) => put({ actions })}
-            render={(x, set) => <ActionFields hub={hub} action={x} self={a.id} onChange={set} />}
-          />
-          <Adder label="Add something to do" options={ACTIONS} onAdd={addAction} />
-          <Field label="If it starts again while it still runs">
-            <Select
-              value={a.again}
-              options={[
-                ['restart', 'Start over, so a wait begins again'],
-                ['ignore', 'Let the first run finish'],
-              ]}
-              onChange={(e) => put({ again: e.target.value as Automation['again'] })}
-            />
-          </Field>
-        </section>
-      </fieldset>
-      {runs.length > 0 && (
-        <section className="az-card panel block">
-          <h2 className="type-h2">What it did</h2>
-          <RunList runs={runs.slice(0, 20)} hub={hub} />
-        </section>
-      )}
-      {removing && (
-        <Confirm
-          title={`Remove ${start.name}?`}
-          text="It stops at once. You cannot undo this, unless you have a backup."
-          yes="Remove"
-          onClose={() => setRemoving(false)}
-          run={async () => {
-            await hub.ask({ type: 'remove-automation', id: a.id });
-            location.hash = '#/automations';
-          }}
+        </span>
+        <Select
+          aria-label="Which automations"
+          value={show}
+          options={[
+            ['all', 'All'],
+            ['on', 'Turned on'],
+            ['off', 'Turned off'],
+            ['failed', 'Failed last time'],
+          ]}
+          onChange={(e) => setShow(e.target.value)}
         />
-      )}
+      </div>
+      {groups.map(([group, inside]) => (
+        <section key={group} className="block">
+          {groups.length > 1 && <h2 className="type-h3 grouphead">{group || 'No group'}</h2>}
+          <ul className="az-card autolist">
+            {inside.map((a) => {
+              const run = last(a.id);
+              const at = next.get(a.id);
+              const first = a.triggers[0];
+              return (
+                <li key={a.id} className={a.on ? '' : 'autolist__off'}>
+                  <Chip icon={TRIGGER_ICON[first?.type ?? 'hand']} hue={a.on ? 'mint' : 'grey'} />
+                  <div className="row__main">
+                    <span>
+                      <a href={`#/automation/${a.id}`}>{a.name}</a>{' '}
+                      {a.from === 'ai' && <Badge icon={Bot}>Drafted by the AI</Badge>}
+                    </span>
+                    <small>{automationText(a, names)}</small>
+                  </div>
+                  <div className="autolist__when">
+                    {at && <small>Next {moment(new Date(at).toISOString())}</small>}
+                    {run ? (
+                      <a href={`#/run/${run.id}`}>
+                        <Badge tone={RESULT[run.result].tone}>
+                          {RESULT[run.result].label} {ago(run.at, Date.now())}
+                        </Badge>
+                      </a>
+                    ) : (
+                      <small>Has not run yet</small>
+                    )}
+                  </div>
+                  <IconButton
+                    icon={Play}
+                    label={`Run ${a.name} now`}
+                    onClick={() => hub.send({ type: 'run-automation', id: a.id })}
+                  />
+                  <Switch
+                    label={a.name}
+                    checked={a.on}
+                    disabled={!owner}
+                    onChange={(e) => hub.send({ type: 'turn-automation', id: a.id, on: e.target.checked })}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+      {!found.length && <EmptyState icon={Search} title="No automations match" text="Try another search." />}
     </>
   );
-}
-
-function TriggerFields({
-  hub,
-  trigger: t,
-  onChange,
-}: {
-  hub: Ready;
-  trigger: Trigger;
-  onChange: (t: Trigger) => void;
-}) {
-  const { house } = hub;
-  switch (t.type) {
-    case 'state':
-      return (
-        <div className="editor__line">
-          <TestEditor
-            house={house}
-            target={t.target}
-            test={t.test}
-            becomes
-            onChange={(target, test) => onChange({ ...t, target, test })}
-          />
-          <span className="unit">
-            for
-            <NumberInput
-              aria-label="For how many minutes"
-              min={0}
-              max={1440}
-              value={t.forMinutes}
-              onValue={(v) => onChange({ ...t, forMinutes: v ?? 0 })}
-            />
-            minutes
-          </span>
-        </div>
-      );
-    case 'button': {
-      return (
-        <div className="editor__line">
-          <TargetSelect
-            house={house}
-            fits={(p) => p.kind === 'button'}
-            value={t.target}
-            onChange={(c) => onChange({ type: 'button', target: c.target })}
-          />
-          <Input
-            aria-label="Which press"
-            placeholder="Any press"
-            value={t.press ?? ''}
-            onChange={(e) =>
-              onChange({ type: 'button', target: t.target, ...(e.target.value && { press: e.target.value }) })
-            }
-          />
-        </div>
-      );
-    }
-    case 'time':
-      return (
-        <div className="editor__line">
-          <Input
-            type="time"
-            aria-label="Time"
-            value={t.at}
-            onChange={(e) => onChange({ ...t, at: e.target.value })}
-          />
-          <DaysEditor
-            days={t.days}
-            onChange={(days) => onChange({ type: 'time', at: t.at, ...(days && { days }) })}
-          />
-        </div>
-      );
-    case 'sun':
-      return (
-        <Select
-          aria-label="Sun"
-          value={t.is}
-          options={[
-            ['down', 'The sun goes down'],
-            ['up', 'The sun comes up'],
-          ]}
-          onChange={(e) => onChange({ type: 'sun', is: e.target.value as 'up' | 'down' })}
-        />
-      );
-    case 'person':
-      return (
-        <Select
-          aria-label="Who"
-          value={`${t.does} ${t.who}`}
-          options={[
-            ['arrives first', 'The first person comes home'],
-            ['leaves last', 'The last person leaves'],
-            ['arrives anyone', 'Anyone comes home'],
-            ['leaves anyone', 'Anyone leaves'],
-            ...house.people.flatMap((p): [string, string][] => [
-              [`arrives ${p.ref}`, `${p.name} comes home`],
-              [`leaves ${p.ref}`, `${p.name} leaves`],
-            ]),
-          ]}
-          onChange={(e) => {
-            const [does, ...who] = e.target.value.split(' ');
-            onChange({ type: 'person', does: does as 'arrives' | 'leaves', who: who.join(' ') });
-          }}
-        />
-      );
-    case 'silent':
-      return (
-        <Select
-          aria-label="Which device"
-          value={t.deviceId ?? ''}
-          options={[
-            ['', 'Any device goes silent'],
-            ...house.devices
-              .filter((d) => !d.hidden && !d.virtual)
-              .map((d): [string, string] => [d.id, `${d.name} goes silent`]),
-          ]}
-          onChange={(e) => onChange({ type: 'silent', deviceId: e.target.value || null })}
-        />
-      );
-  }
-}
-
-function ConditionFields({
-  hub,
-  condition: c,
-  onChange,
-}: {
-  hub: Ready;
-  condition: Condition;
-  onChange: (c: Condition) => void;
-}) {
-  switch (c.type) {
-    case 'state':
-      return (
-        <TestEditor
-          house={hub.house}
-          target={c.target}
-          test={c.test}
-          becomes={false}
-          onChange={(target, test) => onChange({ type: 'state', target, test })}
-        />
-      );
-    case 'time':
-      return (
-        <div className="editor__line">
-          <span className="unit">
-            between
-            <Input
-              type="time"
-              aria-label="From"
-              value={c.from}
-              onChange={(e) => onChange({ ...c, from: e.target.value })}
-            />
-            and
-            <Input
-              type="time"
-              aria-label="To"
-              value={c.to}
-              onChange={(e) => onChange({ ...c, to: e.target.value })}
-            />
-          </span>
-          <DaysEditor
-            days={c.days}
-            onChange={(days) => onChange({ type: 'time', from: c.from, to: c.to, ...(days && { days }) })}
-          />
-        </div>
-      );
-    case 'sun':
-      return (
-        <Select
-          aria-label="Sun"
-          value={c.is}
-          options={[
-            ['down', 'The sun is down'],
-            ['up', 'The sun is up'],
-          ]}
-          onChange={(e) => onChange({ type: 'sun', is: e.target.value as 'up' | 'down' })}
-        />
-      );
-    case 'people':
-      return (
-        <Select
-          aria-label="Who is home"
-          value={c.are}
-          options={[
-            ['home', 'Someone is home'],
-            ['away', 'Nobody is home'],
-          ]}
-          onChange={(e) => onChange({ type: 'people', are: e.target.value as 'home' | 'away' })}
-        />
-      );
-  }
-}
-
-function ActionFields({
-  hub,
-  action: x,
-  self,
-  onChange,
-}: {
-  hub: Ready;
-  action: Action;
-  self: string;
-  onChange: (x: Action) => void;
-}) {
-  const { setup, house } = hub;
-  switch (x.type) {
-    case 'change':
-      return (
-        <ChangeEditor
-          house={house}
-          target={x.target}
-          set={x.set}
-          onChange={(target, set) => onChange({ type: 'change', target, set })}
-        />
-      );
-    case 'scene':
-      return (
-        <Select
-          aria-label="Which scene"
-          value={x.sceneId}
-          options={setup.scenes.map((s) => [s.id, `Start the scene ${s.name}`])}
-          onChange={(e) => onChange({ type: 'scene', sceneId: e.target.value })}
-        />
-      );
-    case 'wait':
-      return (
-        <span className="unit">
-          <Square size={13} aria-hidden /> wait
-          <NumberInput
-            aria-label="Minutes to wait"
-            min={0.1}
-            max={1440}
-            value={x.minutes}
-            onValue={(v) => onChange({ type: 'wait', minutes: v ?? 1 })}
-          />
-          minutes
-        </span>
-      );
-    case 'notify':
-      return (
-        <Input
-          aria-label="What to tell me"
-          maxLength={300}
-          placeholder="The front door is still open"
-          value={x.text}
-          onChange={(e) => onChange({ type: 'notify', text: e.target.value })}
-        />
-      );
-    case 'ai':
-      return (
-        <Input
-          aria-label="What you want from the AI"
-          maxLength={300}
-          placeholder="Make the living room ready for a quiet evening"
-          value={x.wish}
-          onChange={(e) => onChange({ type: 'ai', wish: e.target.value })}
-        />
-      );
-    case 'automation':
-      return (
-        <div className="editor__line">
-          <Select
-            aria-label="On or off"
-            value={String(x.on)}
-            options={[
-              ['true', 'Turn on'],
-              ['false', 'Turn off'],
-            ]}
-            onChange={(e) => onChange({ ...x, on: e.target.value === 'true' })}
-          />
-          <Select
-            aria-label="Which automation"
-            value={x.automationId}
-            options={setup.automations.filter((o) => o.id !== self).map((o) => [o.id, o.name])}
-            onChange={(e) => onChange({ ...x, automationId: e.target.value })}
-          />
-        </div>
-      );
-  }
 }

@@ -1,11 +1,13 @@
-import { CircleHelp, EyeOff, Plus, Search, X } from 'lucide-react';
+import { CircleHelp, EyeOff, Plus, Search, Signal, X } from 'lucide-react';
 import { useState } from 'react';
 import { splitByRoom } from '../../hub/src/rooms.ts';
 import type { Device } from '../../hub/src/types.ts';
-import { Badge, EmptyState } from './azrty/ui.tsx';
+import { Badge, Button, EmptyState } from './azrty/ui.tsx';
 import { Controls } from './Controls.tsx';
+import { roomOptions } from './Device.tsx';
 import type { Ready } from './hub.ts';
-import { PageHead, Select } from './parts.tsx';
+import { PageHead, Problem, Select, useTask } from './parts.tsx';
+import { Chip, hueOf, iconFor } from './tiles.tsx';
 import { ago, mainPoints, NO_ROOM, reading, whyUnknown } from './words.ts';
 
 export function Readings({ device, hub }: { device: Device; hub: Ready }) {
@@ -30,12 +32,23 @@ export function Readings({ device, hub }: { device: Device; hub: Ready }) {
   );
 }
 
+function MainIcon({ device }: { device: Device }) {
+  const [point] = mainPoints(device, 1).shown;
+  return point && !device.doubt ? (
+    <Chip icon={iconFor(point)} hue={hueOf(point, device)} />
+  ) : (
+    <Chip icon={device.doubt ? CircleHelp : Signal} hue="grey" />
+  );
+}
+
 type Show = 'all' | 'unknown' | 'hidden' | 'virtual' | 'no-room';
 
 export function DevicesPage({ hub, room, now }: { hub: Ready; room: string | null; now: number }) {
   const [text, setText] = useState('');
   const [show, setShow] = useState<Show>('all');
   const [connection, setConnection] = useState('');
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const task = useTask();
   const { house, setup } = hub;
   const wanted = text.trim().toLowerCase();
   const inside = (room ? splitByRoom(house.devices) : house.devices).filter(
@@ -51,6 +64,18 @@ export function DevicesPage({ hub, room, now }: { hub: Ready; room: string | nul
       `${d.name} ${d.room ?? ''} ${d.points.map((p) => p.name).join(' ')}`.toLowerCase().includes(wanted),
   );
   const owner = setup.me.role === 'owner';
+  const ids = devices.filter((d) => chosen.has(d.id)).map((d) => d.id);
+  const all = devices.length > 0 && ids.length === devices.length;
+  const pick = (id: string) => {
+    const next = new Set(chosen);
+    if (!next.delete(id)) next.add(id);
+    setChosen(next);
+  };
+  const change = (part: { room?: string | null; hidden?: boolean }) =>
+    task.run(async () => {
+      await hub.ask({ type: 'save-devices', devices: ids.map((id) => ({ id, ...part })) });
+      setChosen(new Set());
+    });
   return (
     <>
       <PageHead
@@ -104,11 +129,46 @@ export function DevicesPage({ hub, room, now }: { hub: Ready; room: string | nul
           />
         )}
       </div>
+      {ids.length > 0 && (
+        <div className="az-card bulkbar" role="toolbar" aria-label="Change the chosen devices">
+          <strong>{ids.length} chosen</strong>
+          <Select
+            aria-label="Move them to"
+            value="?"
+            disabled={task.busy}
+            options={[['?', 'Move to a room'], ...roomOptions(hub)]}
+            onChange={(e) => change({ room: e.target.value || null })}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={EyeOff}
+            disabled={task.busy}
+            onClick={() => change({ hidden: show !== 'hidden' })}
+          >
+            {show === 'hidden' ? 'Show again' : 'Hide'}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setChosen(new Set())}>
+            Clear
+          </Button>
+        </div>
+      )}
+      <Problem error={task.error} />
       {devices.length ? (
         <div className="az-table-wrap">
           <table className="az-table devices">
             <thead>
               <tr>
+                {owner && (
+                  <th className="pickcell">
+                    <input
+                      type="checkbox"
+                      aria-label="Choose all devices here"
+                      checked={all}
+                      onChange={() => setChosen(all ? new Set() : new Set(devices.map((d) => d.id)))}
+                    />
+                  </th>
+                )}
                 <th>Device</th>
                 <th>Now</th>
                 <th>Last heard</th>
@@ -117,9 +177,24 @@ export function DevicesPage({ hub, room, now }: { hub: Ready; room: string | nul
             <tbody>
               {devices.map((device) => (
                 <tr key={device.id}>
+                  {owner && (
+                    <td className="pickcell">
+                      <input
+                        type="checkbox"
+                        aria-label={`Choose ${device.name}`}
+                        checked={chosen.has(device.id)}
+                        onChange={() => pick(device.id)}
+                      />
+                    </td>
+                  )}
                   <td className="az-table__primary">
-                    <a href={`#/device/${device.id}`}>{device.name}</a>
-                    <small>{device.room ?? NO_ROOM}</small>
+                    <span className="devicename">
+                      <MainIcon device={device} />
+                      <span>
+                        <a href={`#/device/${device.id}`}>{device.name}</a>
+                        <small>{device.room ?? NO_ROOM}</small>
+                      </span>
+                    </span>
                   </td>
                   <td>
                     <Readings device={device} hub={hub} />

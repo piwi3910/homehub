@@ -11,10 +11,11 @@ import { openBus } from '../src/bus.ts';
 import type { AiSettings, Automation, Mode } from '../src/config.ts';
 import { openHistory, thin } from '../src/history.ts';
 import { startHub } from '../src/hub.ts';
+import { openJournal } from '../src/journal.ts';
 import type { ClientRequest } from '../src/request.ts';
 import { serve } from '../src/server.ts';
 import { openSetup } from '../src/setup.ts';
-import type { HouseState, Sample, ServerMessage, Setup } from '../src/types.ts';
+import type { AuditEntry, HouseState, Sample, ServerMessage, Setup, ZigbeeView } from '../src/types.ts';
 import { openVault } from '../src/vault.ts';
 import { testNats, until } from './nats.ts';
 
@@ -48,6 +49,8 @@ async function homehub(options: { mode?: Mode; ai?: AiSettings } = {}) {
     hub,
     vault,
     history: openHistory(':memory:'),
+    journal: openJournal(':memory:'),
+    backupDir: join(dir, 'backups'),
     madeUp: true,
     version: 'test',
     aiTimeoutMs: 2000,
@@ -115,12 +118,14 @@ async function homehub(options: { mode?: Mode; ai?: AiSettings } = {}) {
     return { now, ask, device };
   }
   const first = await post('/api/first-owner', { name: 'Robin', password: PASSWORD });
-  return { dir, hub, post, app, cookieOf, owner: await app(cookieOf(first)) };
+  return { dir, hub, setup, post, app, cookieOf, owner: await app(cookieOf(first)) };
 }
 
 const automation = (extra: Partial<Automation>): Automation => ({
   id: randomUUID(),
   name: 'Test',
+  note: '',
+  group: '',
   on: true,
   triggers: [],
   match: 'all',
@@ -346,6 +351,119 @@ describe('automations people made', () => {
     await expect(
       owner.ask({ type: 'save-automation', automation: { ...made, actions: [] } }),
     ).rejects.toThrow('at least one');
+  });
+});
+
+describe('longer automations', () => {
+  const light = (owner: Awaited<ReturnType<typeof homehub>>['owner'], ref: string) => ({
+    deviceId: owner.device(ref).id,
+    point: 'light',
+  });
+  it('choose, repeat and show each step they took', async () => {
+    const { owner } = await homehub();
+    const lamp = light(owner, 'living-lamp');
+    const made = automation({
+      on: false,
+      actions: [
+        {
+          type: 'if',
+          match: 'all',
+          conditions: [{ type: 'group', match: 'none', conditions: [{ type: 'people', are: 'away' }] }],
+          then: [
+            {
+              type: 'repeat',
+              times: 3,
+              match: 'all',
+              while: [],
+              actions: [{ type: 'toggle', target: lamp }],
+            },
+          ],
+          else: [{ type: 'notify', text: 'Nobody is here' }],
+        },
+        { type: 'stop' },
+        { type: 'notify', text: 'Never said' },
+      ],
+    });
+    const before = owner.device('living-lamp').points.find((p) => p.ref === 'light')?.state.on;
+    await owner.ask({ type: 'save-automation', automation: made });
+    await owner.ask({ type: 'run-automation', id: made.id });
+    const run = await until(() => owner.now.setup?.runs.find((r) => r.took !== undefined));
+    await until(
+      () => owner.device('living-lamp').points.find((p) => p.ref === 'light')?.state.on === !before,
+    );
+    expect(run.steps.filter((s) => s.depth === 2)).toHaveLength(3);
+    expect(JSON.stringify(run.steps)).not.toContain('Never said');
+    expect(owner.now.setup?.notices).toEqual([]);
+  });
+
+  it('run again one after the other when they queue', async () => {
+    const { owner } = await homehub();
+    const made = automation({
+      on: false,
+      again: 'queue',
+      actions: [
+        { type: 'wait', minutes: 0.01 },
+        { type: 'notify', text: 'Ready' },
+      ],
+    });
+    await owner.ask({ type: 'save-automation', automation: made });
+    await owner.ask({ type: 'run-automation', id: made.id });
+    await owner.ask({ type: 'run-automation', id: made.id });
+    await until(() => owner.now.setup?.notices.length === 2, 4_000);
+  });
+});
+
+describe('looking after the home', () => {
+  it('writes down who did what, and why it failed', async () => {
+    const { owner, app, cookieOf, post } = await homehub();
+    await owner.ask({ type: 'save-room', was: null, room: { name: 'Den', icon: 'sofa' } });
+    await expect(
+      owner.ask({ type: 'save-room', was: null, room: { name: 'Den', icon: 'sofa' } }),
+    ).rejects.toThrow();
+    const all = await owner.ask<{ entries: AuditEntry[] }>({ type: 'audit', limit: 50 });
+    expect(all.entries.filter((e) => e.what === 'Added the room Den').map((e) => e.status)).toEqual([
+      'failed',
+      'done',
+    ]);
+    expect(all.entries.every((e) => !JSON.stringify(e).includes(PASSWORD))).toBe(true);
+
+    await owner.ask({ type: 'add-account', name: 'Kim', password: PASSWORD, role: 'member' });
+    const kim = await app(cookieOf(await post('/api/login', { name: 'Kim', password: PASSWORD })));
+    const seen = await kim.ask<{ entries: AuditEntry[] }>({ type: 'audit', limit: 50 });
+    expect(seen.entries.some((e) => e.kind === 'setup' || e.kind === 'access')).toBe(false);
+    await expect(kim.ask({ type: 'audit', kinds: ['access'], limit: 50 })).resolves.toMatchObject({
+      entries: [],
+    });
+    await expect(kim.ask({ type: 'logs', limit: 5 })).rejects.toThrow('owner');
+    await expect(
+      kim.ask({ type: 'zigbee-do', connection: 'simulated-home', action: { do: 'restart' } }),
+    ).rejects.toThrow('owner');
+  });
+
+  it('finds what needs someone, and can hide it', async () => {
+    const { owner, setup } = await homehub();
+    await until(() => setup.health().issues.some((i) => i.id.startsWith('zigbee/weak')));
+    const weak = setup.health().issues.find((i) => i.id.startsWith('zigbee/weak'));
+    expect(weak?.items?.map((i) => i.name)).toEqual(['Sink leak sensor']);
+    await owner.ask({ type: 'hide-issue', id: weak?.id ?? '', hidden: true });
+    expect(setup.health().issues.find((i) => i.id === weak?.id)?.hidden).toBe(true);
+  });
+
+  it('keeps its hands off Zigbee in a home that may only be watched', async () => {
+    const { owner } = await homehub({ mode: 'watch' });
+    const view = await owner.ask<ZigbeeView>({ type: 'zigbee', connection: 'simulated-home' });
+    expect(view).toMatchObject({ canChange: false });
+    expect(view.devices.length).toBeGreaterThan(5);
+    await expect(
+      owner.ask({ type: 'zigbee-do', connection: 'simulated-home', action: { do: 'restart' } }),
+    ).rejects.toThrow('only watch');
+  });
+
+  it('makes backups by itself that can be read again', async () => {
+    const { owner } = await homehub();
+    const { file } = await owner.ask<{ file: string }>({ type: 'make-backup' });
+    expect(await owner.ask({ type: 'read-backup', file })).toMatchObject({ homehub: 1 });
+    await expect(owner.ask({ type: 'read-backup', file: '../private.json' })).rejects.toThrow();
   });
 });
 

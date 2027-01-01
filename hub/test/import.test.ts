@@ -102,3 +102,37 @@ it('makes a dashboard with the sections and names people chose', () => {
   ]);
   expect(lost).toBe(1);
 });
+
+it('copies choices, repeats and waiting', () => {
+  const on = (entity_id: string) => ({ condition: 'state', entity_id, state: 'on' });
+  const { copy, lost } = source({
+    triggers: [
+      { trigger: 'time_pattern', minutes: '/15' },
+      { trigger: 'sun', event: 'sunset', offset: '-00:30:00' },
+    ],
+    conditions: [{ condition: 'not', conditions: [on('light.porch')] }],
+    actions: [
+      {
+        choose: [{ conditions: [on('binary_sensor.gate')], sequence: [{ delay: 60 }] }],
+        default: [{ action: 'light.toggle', target: { entity_id: 'light.porch' } }],
+      },
+      {
+        repeat: { count: 2, sequence: [{ action: 'light.turn_off', target: { entity_id: 'light.porch' } }] },
+      },
+    ],
+    mode: 'queued',
+  });
+  expect(lost).toEqual([]);
+  expect(Automation.parse({ id: 'n', ...copy })).toMatchObject({
+    again: 'queue',
+    triggers: [
+      { type: 'every', minutes: 15 },
+      { type: 'sun', is: 'down', offset: -30 },
+    ],
+    conditions: [{ type: 'group', match: 'none' }],
+    actions: [
+      { type: 'if', then: [{ type: 'wait', minutes: 1 }], else: [{ type: 'toggle' }] },
+      { type: 'repeat', times: 2, actions: [{ type: 'change', set: { on: false } }] },
+    ],
+  });
+});

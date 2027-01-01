@@ -1,4 +1,15 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Adapter } from './adapters/adapter.ts';
 import { homeAssistant } from './adapters/home-assistant.ts';
@@ -8,6 +19,8 @@ import { type SimulatedHome, simulatedHome } from './adapters/simulated-home.ts'
 import { type VirtualHome, virtualSwitches } from './adapters/virtual.ts';
 import { zigbee2mqtt } from './adapters/zigbee2mqtt.ts';
 import { isNamed } from './areas.ts';
+import { help } from './assistant.ts';
+import { entry, fromActivity, fromEvent, fromRequest } from './audit.ts';
 import { problems, RUNS_KEPT, runAutomations } from './automations.ts';
 import type { Bus } from './bus.ts';
 import {
@@ -22,15 +35,27 @@ import {
 } from './config.ts';
 import { lookAround } from './discovery.ts';
 import { draftAutomation, draftDashboard, startDashboard } from './draft.ts';
+import { findIssues } from './health.ts';
 import { HISTORY_DAYS, type History, thin } from './history.ts';
 import type { Hub } from './hub.ts';
+import type { Journal } from './journal.ts';
 import { type Answer, assertAtHome, localModel } from './local-model.ts';
 import { type ClientRequest, FOR_OWNERS } from './request.ts';
-import type { ConnectionView, ForeignAutomation, Notice, Sample, ServerMessage, Setup } from './types.ts';
+import type {
+  Advice,
+  ConnectionView,
+  ForeignAutomation,
+  Health,
+  Notice,
+  Sample,
+  ServerMessage,
+  Setup,
+} from './types.ts';
 import type { Member, Vault } from './vault.ts';
 
 const DAY = 86_400_000;
 const NOTICES_KEPT = 100;
+const BACKUPS_KEPT = 14;
 const NO_AI = 'No AI is connected yet. Add your local model in Settings.';
 const VIRTUAL = 'virtual';
 
@@ -54,13 +79,16 @@ export async function openSetup(options: {
   hub: Hub;
   vault: Vault;
   history: History;
+  journal: Journal;
+  /** Where the daily backups go. None are made without it. */
+  backupDir?: string;
   /** Used the first time only. After that, what people saved counts. */
   first: { settings: Settings; ai: AiSettings; connections: Connection[] };
   madeUp: boolean;
   version: string;
   aiTimeoutMs?: number;
 }) {
-  const { bus, hub, vault, history } = options;
+  const { bus, hub, vault, history, journal, backupDir } = options;
   const kept = {
     settings: await bus.store<Settings>('settings'),
     dashboards: await bus.store<Dashboard>('dashboards'),
@@ -68,10 +96,15 @@ export async function openSetup(options: {
     scenes: await bus.store<Scene>('scenes'),
     runs: await bus.store<Run>('runs'),
     notices: await bus.store<Notice>('notices'),
+    hidden: await bus.store<{ id: string }>('hidden'),
   };
   const byId = <T extends { id: string }>(items: T[]) => new Map(items.map((i) => [i.id, i]));
-  const dashboards = byId(await kept.dashboards.all());
-  const automations = byId(await kept.automations.all());
+  /** Fills in what an older version did not know yet. */
+  const upToDate = <T>(items: T[], shape: { safeParse(v: unknown): { success: boolean; data?: T } }) =>
+    items.map((i) => shape.safeParse(i).data ?? i);
+  const dashboards = byId(upToDate(await kept.dashboards.all(), Dashboard));
+  const automations = byId(upToDate(await kept.automations.all(), Automation));
+  const hidden = new Set((await kept.hidden.all()).map((h) => h.id));
   const scenes = byId(await kept.scenes.all());
   let runs = (await kept.runs.all()).sort((a, b) => b.at.localeCompare(a.at));
   let notices = (await kept.notices.all()).sort((a, b) => b.at.localeCompare(a.at));
@@ -120,6 +153,7 @@ export async function openSetup(options: {
         devices: devices.filter((d) => d.connection.adapter === c.id && !d.virtual).length,
         canPair: hub.adapter(c.id)?.pair !== undefined,
         canImport: hub.adapter(c.id)?.automations !== undefined,
+        zigbee: !!zigbeeOf(c.id),
       })),
       notices,
       accounts: owner ? vault.accounts() : [me],
@@ -201,7 +235,10 @@ export async function openSetup(options: {
 
   const historyKey = (t: Target) => `${t.deviceId}/${t.point}`;
   const stopHistory = hub.onEvents((events) => {
+    const house = hub.house.snapshot();
     for (const event of events) {
+      const told = fromEvent(event, house);
+      if (told) journal.audit(told);
       if (event.type === 'point')
         history.keep(historyKey({ deviceId: event.device.id, point: event.point.ref }), event.point);
       if (event.type === 'doubt')
@@ -222,6 +259,8 @@ export async function openSetup(options: {
   const hourly = setInterval(() => {
     keepAll();
     history.forgetOld();
+    journal.forgetOld();
+    dailyBackup().catch(warn);
   }, 3_600_000);
 
   async function read(target: Target, from: number, to: number): Promise<Sample[]> {
@@ -242,7 +281,7 @@ export async function openSetup(options: {
   async function makeAdapter(c: Connection): Promise<Adapter> {
     const control = c.mode !== 'watch';
     if (c.type === 'simulated') {
-      const home = simulatedHome();
+      const home = simulatedHome({ control });
       simulated = home;
       return control ? { ...home, id: c.id } : { ...home, id: c.id, execute: undefined, pair: undefined };
     }
@@ -485,6 +524,119 @@ export async function openSetup(options: {
     await useSettings(data.settings);
   }
 
+  const hash = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 32);
+
+  function backups(): { file: string; at: string; size: number }[] {
+    if (!backupDir || !existsSync(backupDir)) return [];
+    return readdirSync(backupDir)
+      .filter((f) => /^homehub-[\d-]+\.json$/.test(f))
+      .map((file) => {
+        const { mtime, size } = statSync(join(backupDir, file));
+        return { file, at: mtime.toISOString(), size };
+      })
+      .sort((a, b) => b.at.localeCompare(a.at));
+  }
+  function makeBackup() {
+    if (!backupDir) throw new Error('This Homehub has no place for backups');
+    mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    const file = `homehub-${new Date().toLocaleString('sv').replace(/[ :]/g, '-')}.json`;
+    writeFileSync(join(backupDir, file), JSON.stringify(backup(), null, 2), { mode: 0o600 });
+    for (const old of backups().slice(BACKUPS_KEPT)) rmSync(join(backupDir, old.file));
+    pushHealth();
+    return { file };
+  }
+  async function dailyBackup() {
+    const [last] = backups();
+    if (backupDir && (!last || Date.now() - Date.parse(last.at) > DAY - 3_600_000)) makeBackup();
+  }
+
+  // --- Health ----------------------------------------------------------------------------------------
+
+  const zigbeeOf = (id: string) => hub.adapter(id)?.zigbee;
+  function zigbee(id: string) {
+    const found = zigbeeOf(id);
+    if (!found) throw new Error('This service has no Zigbee network');
+    return found;
+  }
+  const allZigbee = () =>
+    new Map(
+      vault.connections().flatMap((c) => (zigbeeOf(c.id) ? [[c.id, zigbee(c.id).view()] as const] : [])),
+    );
+
+  function health(): Health {
+    const space = backupDir ? statfsSync(dirname(backupDir)) : null;
+    const free = space && space.bavail * space.bsize;
+    const lastBackup = backups()[0]?.at ?? null;
+    const megabytes = (n: number) => Math.round((n / 1024 ** 2) * 10) / 10;
+    return {
+      at: new Date().toISOString(),
+      issues: findIssues({
+        house: hub.house.snapshot(),
+        connections: vault.connections(),
+        zigbee: allZigbee(),
+        automations: list(),
+        scenes: [...scenes.values()],
+        runs,
+        mind: hub.mind(),
+        hasAi: answer !== null,
+        free,
+        lastBackup,
+        hidden,
+        now: Date.now(),
+      }),
+      system: {
+        since,
+        memory: megabytes(process.memoryUsage().rss),
+        history: megabytes(history.size()),
+        journal: megabytes(journal.size()),
+        free: free && megabytes(free),
+        node: process.version,
+        messagesPerMinute: hub.messagesPerMinute(),
+        lastBackup,
+        errorsToday: journal.troubles(new Date().setHours(0, 0, 0, 0)),
+      },
+    };
+  }
+  function pushHealth() {
+    if (!clients.size) return;
+    const now = health();
+    for (const client of clients.keys()) client({ type: 'health', health: now });
+  }
+  const healthTimer = setInterval(pushHealth, 20_000);
+
+  // --- Help on every page ----------------------------------------------------------------------------
+
+  async function consult(r: Extract<ClientRequest, { type: 'consult' }>, me: Member): Promise<Advice> {
+    if (!answer) throw new Error(NO_AI);
+    hub.spend();
+    const made = await help(answer, r, {
+      house: hub.house.snapshot(),
+      rooms: hub.settings().rooms.map((x) => x.name),
+      automations: list(),
+      scenes: [...scenes.values()],
+      runs,
+      issues: health().issues.filter((i) => !i.hidden),
+      // The log can name addresses and accounts, which are for the owners.
+      logs: me.role === 'owner' ? journal.logs({ level: 'warn', limit: 10 }) : [],
+      zigbee: allZigbee(),
+      services: vault.connections().map(({ id, name, type, mode }) => ({ id, name, type, mode })),
+    });
+    const owner = me.role === 'owner';
+    const { wish } = made;
+    if (wish?.kind === 'house') hub.people.ask(wish.text);
+    const house = hub.house.snapshot();
+    return {
+      say: made.say,
+      changes: owner ? made.changes : [],
+      automation: owner && wish?.kind === 'automation' ? await draft(wish.text) : null,
+      dashboard:
+        owner && wish?.kind === 'dashboard'
+          ? await draftDashboard(answer, wish.text, house, [...scenes.values()])
+          : null,
+      asked: wish?.kind === 'house',
+    };
+  }
+
   // --- Requests --------------------------------------------------------------------------------------
 
   async function remove<T>(all: Map<string, T>, store: { delete(key: string): Promise<void> }, id: string) {
@@ -493,9 +645,22 @@ export async function openSetup(options: {
     push();
   }
 
+  /** Carries out a request, and writes down who asked for it and whether it worked. */
   async function handle(r: ClientRequest, me: Member): Promise<unknown> {
     if (FOR_OWNERS.has(r.type) && me.role !== 'owner')
       throw new Error('Only an owner of the home can do that');
+    const told = fromRequest(r, view(me), hub.house.snapshot(), (id) => zigbeeOf(id)?.view());
+    try {
+      const result = await carryOut(r, me);
+      if (told) journal.audit(entry(me.name, told));
+      return result;
+    } catch (error) {
+      if (told) journal.audit(entry(me.name, { ...told, why: warnText(error) }, 'failed'));
+      throw error;
+    }
+  }
+
+  async function carryOut(r: ClientRequest, me: Member): Promise<unknown> {
     switch (r.type) {
       case 'change':
         return hub.people.change(r.deviceId, r.point, r.set);
@@ -527,6 +692,58 @@ export async function openSetup(options: {
         engine.start(automation, `${me.name} started it`, true).catch(warn);
         return;
       }
+      case 'consult':
+        return consult(r, me);
+      case 'audit': {
+        const { type: _, ...q } = r;
+        const everyone = ['person', 'ai', 'rule', 'automation', 'event'] as const;
+        // What was set up and who logged in is for the owners.
+        const kinds =
+          me.role === 'owner'
+            ? q.kinds
+            : q.kinds?.length
+              ? everyone.filter((k) => q.kinds?.includes(k))
+              : [...everyone];
+        if (kinds && !kinds.length && q.kinds?.length) return { entries: [], actors: [] };
+        return {
+          entries: journal.audits({ ...q, kinds }),
+          actors: me.role === 'owner' ? journal.actors() : [],
+        };
+      }
+      case 'logs':
+        return journal.logs(r);
+      case 'thoughts':
+        return journal.thoughts(r.before, r.limit);
+      case 'hide-issue':
+        if (r.hidden) {
+          hidden.add(r.id);
+          await kept.hidden.put(hash(r.id), { id: r.id });
+        } else {
+          hidden.delete(r.id);
+          await kept.hidden.delete(hash(r.id));
+        }
+        return pushHealth();
+      case 'zigbee':
+        return zigbee(r.connection).view();
+      case 'zigbee-settings':
+        return zigbee(r.connection).settings();
+      case 'zigbee-do': {
+        const { act } = zigbee(r.connection);
+        if (!act)
+          throw new Error(
+            'Homehub may only watch this service. An owner can change that under Settings, Services.',
+          );
+        const result = await act(r.action);
+        setTimeout(pushHealth, 500).unref();
+        return result ?? {};
+      }
+      case 'backups':
+        return backups();
+      case 'make-backup':
+        return makeBackup();
+      case 'read-backup':
+        if (!backupDir || !backups().some((b) => b.file === r.file)) throw new Error('That backup is gone');
+        return JSON.parse(readFileSync(join(backupDir, r.file), 'utf8'));
       case 'history':
         return Promise.all(r.targets.map((t) => read(t, r.from, r.to)));
       case 'read-notices':
@@ -551,15 +768,18 @@ export async function openSetup(options: {
         for (const n of Object.values(s.names)) if (n.room === r.name) delete n.room;
         return useSettings(s);
       }
-      case 'save-device': {
-        const device = hub.house.device(r.id);
-        if (!device) throw new Error('That device is not here');
+      case 'save-device':
+      case 'save-devices': {
         const s = structuredClone(hub.settings());
-        const own = { ...s.devices[r.id] };
-        if (r.name !== undefined) own.name = r.name && r.name !== device.sourceName ? r.name : undefined;
-        if (r.room !== undefined) own.room = r.room;
-        if (r.hidden !== undefined) own.hidden = r.hidden || undefined;
-        s.devices[r.id] = JSON.parse(JSON.stringify(own));
+        for (const d of r.type === 'save-devices' ? r.devices : [r]) {
+          const device = hub.house.device(d.id);
+          if (!device) throw new Error('That device is not here');
+          const own = { ...s.devices[d.id] };
+          if (d.name !== undefined) own.name = d.name && d.name !== device.sourceName ? d.name : undefined;
+          if (d.room !== undefined) own.room = d.room;
+          if (d.hidden !== undefined) own.hidden = d.hidden || undefined;
+          s.devices[d.id] = JSON.parse(JSON.stringify(own));
+        }
         return useSettings(s);
       }
       case 'save-point':
@@ -587,7 +807,7 @@ export async function openSetup(options: {
         if (automation.on) {
           if (!automation.triggers.length)
             throw new Error('Nothing starts it yet. Add a trigger, or save it turned off.');
-          const [wrong] = problems(automation, hub.house.snapshot(), [...scenes.values()]);
+          const [wrong] = problems(automation, hub.house.snapshot(), [...scenes.values()], list());
           if (wrong) throw new Error(`${wrong}. Change that, or save it turned off.`);
         }
         engine.cancel(automation.id);
@@ -671,16 +891,38 @@ export async function openSetup(options: {
   for (const c of vault.connections())
     await open(c).catch((error) => warn(`The connection ${c.name} did not start: ${warnText(error)}`));
   useAi();
+  hub.keepJournal({
+    record(a) {
+      const told = fromActivity(a);
+      if (told) journal.audit(told);
+    },
+    thought: (t) => journal.think({ id: randomUUID(), ...t }),
+    log: (source, level, text) => journal.log(level, source, text),
+  });
+  journal.log('info', 'homehub', `Homehub ${options.version} started`);
+  // Devices need a moment to report before an automation can look at them.
+  const starting = setTimeout(() => {
+    engine.started();
+    pushHealth();
+    dailyBackup().catch(warn);
+  }, 5000);
 
   return {
     handle,
     engine,
     vault,
+    health,
+    /** Who came in, and who tried to. */
+    access(who: string, what: string, ok: boolean) {
+      journal.audit(entry(who, { kind: 'access', what }, ok ? 'done' : 'failed'));
+      if (!ok) journal.log('warn', 'homehub', `${who}: ${what}`);
+    },
     connect(client: (message: ServerMessage) => void, me: Member) {
       clients.set(client, me);
       client({ type: 'setup', setup: view(me) });
       client({ type: 'scenarios', scenarios: simulated?.scenarios ?? [] });
       if (me.role === 'owner' && foreign.length) client({ type: 'foreign', automations: foreign });
+      client({ type: 'health', health: health() });
       const stop = hub.connect(client);
       return () => {
         clients.delete(client);
@@ -689,9 +931,12 @@ export async function openSetup(options: {
     },
     async stop() {
       clearInterval(hourly);
+      clearInterval(healthTimer);
+      clearTimeout(starting);
       stopHistory();
       engine.stop();
       history.close();
+      journal.close();
     },
   };
 }

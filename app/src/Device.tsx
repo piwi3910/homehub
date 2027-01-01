@@ -1,14 +1,16 @@
-import { CircleCheck, CircleHelp, Pencil, Trash2 } from 'lucide-react';
+import { CircleHelp, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ALWAYS_ASK, policyOf, SETTABLE } from '../../hub/src/kinds.ts';
 import { automationText } from '../../hub/src/sentences.ts';
 import type { Device, Point, Policy } from '../../hub/src/types.ts';
+import { Audit } from './Activity.tsx';
 import { Alert, Badge, Button, EmptyState } from './azrty/ui.tsx';
 import { Graph } from './Chart.tsx';
 import { Controls } from './Controls.tsx';
 import type { Ready } from './hub.ts';
 import { Confirm, Field, Input, Modal, PageHead, Problem, Seg, Select, useTask } from './parts.tsx';
-import { ago, moment, NO_ROOM, reading, whyUnknown } from './words.ts';
+import { Chip, hueOf, iconFor } from './tiles.tsx';
+import { ago, NO_ROOM, reading, whyUnknown } from './words.ts';
 
 export const HOURS: [string, string][] = [
   ['6', '6 hours'],
@@ -186,7 +188,6 @@ export function DevicePage({ hub, id, now }: { hub: Ready; id: string; now: numb
   const own = connection?.type === 'virtual';
   const names = { house, scenes: setup.scenes, automations: setup.automations };
   const used = setup.automations.filter((a) => JSON.stringify(a).includes(device.id));
-  const log = hub.activity.filter((a) => a.action?.deviceId === device.id).slice(0, 8);
   return (
     <>
       <PageHead
@@ -197,6 +198,11 @@ export function DevicePage({ hub, id, now }: { hub: Ready; id: string; now: numb
           <Button variant="ghost" icon={Trash2} onClick={() => setEdit('forget')}>
             Remove
           </Button>
+        )}
+        {owner && connection?.zigbee && (
+          <a className="az-btn az-btn--secondary" href={`#/service/${connection.id}/devices`}>
+            Zigbee settings
+          </a>
         )}
         {owner && (
           <Button variant="secondary" icon={Pencil} onClick={() => setEdit('device')}>
@@ -214,7 +220,7 @@ export function DevicePage({ hub, id, now }: { hub: Ready; id: string; now: numb
             {owner ? (
               <>
                 You decide that for each connection, in{' '}
-                <a className="more" href="#/settings/connections">
+                <a className="more" href="#/settings/services">
                   Settings
                 </a>
                 .
@@ -232,6 +238,7 @@ export function DevicePage({ hub, id, now }: { hub: Ready; id: string; now: numb
         <div className="az-set-section__body">
           {device.points.map((point) => (
             <div className="az-set-row pointrow" key={point.ref}>
+              <Chip icon={iconFor(point)} hue={hueOf(point, device)} />
               <span className="az-set-row__text">
                 <span className="az-set-row__label">
                   {point.name} {point.hidden && <Badge>Hidden</Badge>}
@@ -317,22 +324,7 @@ export function DevicePage({ hub, id, now }: { hub: Ready; id: string; now: numb
         </section>
         <section className="az-card panel">
           <h2 className="type-h2">What happened to it</h2>
-          {log.length ? (
-            <ul className="unseen">
-              {log.map((a) => (
-                <li key={a.id}>
-                  {a.did}
-                  <small>
-                    {moment(a.at)} · {a.why}
-                  </small>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="quiet">
-              <CircleCheck size={13} aria-hidden /> Nothing lately.
-            </p>
-          )}
+          <Audit hub={hub} item={device.id} />
         </section>
       </div>
       {edit === 'device' && <EditDevice hub={hub} device={device} onClose={() => setEdit(null)} />}

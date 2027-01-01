@@ -1,4 +1,5 @@
 import type { AdapterMessage, Command, Sample } from '../types.ts';
+import type { ZigbeeBridge } from './zigbee-bridge.ts';
 import type { HaAutomation } from './home-assistant-import.ts';
 
 /** Every connection to devices has this shape, including Home Assistant and, later, ones the AI writes. */
@@ -17,4 +18,6 @@ export interface Adapter {
   dashboards?(): Promise<{ title: string; config: unknown }[]>;
   /** What the system behind this connection remembers about a point. */
   history?(point: string, from: number, to: number): Promise<Sample[]>;
+  /** The Zigbee network behind this connection. */
+  zigbee?: ZigbeeBridge;
 }

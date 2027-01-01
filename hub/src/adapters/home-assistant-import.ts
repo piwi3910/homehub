@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Action, Automation, Card, Condition, Dashboard, Target, Trigger } from '../config.ts';
+import type { Action, Automation, Card, Condition, Dashboard, Target, Test, Trigger } from '../config.ts';
 import { DAYS } from '../sentences.ts';
 import type { Change, Device, ForeignAutomation, HouseState, Point } from '../types.ts';
 
@@ -202,7 +202,7 @@ export function copyAutomation(
 
   const rawTriggers = list(config.triggers ?? config.trigger).filter(isObj);
   const rawConditions = list(config.conditions ?? config.condition);
-  const rawActions = list(config.actions ?? config.action);
+  const rawActions = list(config.actions ?? config.action ?? config.sequence);
 
   for (const t of rawTriggers) {
     const before = triggers.length;
@@ -232,6 +232,11 @@ export function copyAutomation(
           continue;
         }
         if (t.attribute) continue;
+        if (kind === 'state' && t.to === undefined && t.from === undefined && !held) {
+          const key = mainKey(found.point);
+          if (key) triggers.push({ type: 'changed', target: target(found), key });
+          continue;
+        }
         for (const word of list(t.to)) {
           const test = stateTest(found.point, String(word));
           if (test) triggers.push({ type: 'state', target: target(found), test, forMinutes: round(held) });
@@ -242,68 +247,32 @@ export function copyAutomation(
         const time = clock(at);
         if (time) triggers.push({ type: 'time', at: time, ...weekdays(t.weekday) });
       }
-    else if (kind === 'sun' && !t.offset)
-      triggers.push({ type: 'sun', is: t.event === 'sunrise' ? 'up' : 'down' });
+    else if (kind === 'sun') {
+      const offset = signedMinutes(t.offset);
+      if (offset !== null) triggers.push({ type: 'sun', is: t.event === 'sunrise' ? 'up' : 'down', offset });
+    } else if (kind === 'homeassistant' && t.event === 'start') triggers.push({ type: 'start' });
+    else if (kind === 'time_pattern') {
+      const every = pattern(t);
+      if (every) triggers.push({ type: 'every', minutes: every });
+    } else if (kind === 'template') {
+      const made = fromTemplate(t.value_template, find);
+      if (made && held !== null)
+        triggers.push({ type: 'state', target: made.target, test: made.test, forMinutes: round(held) });
+    }
     if (triggers.length === before) lose(`When: ${sayTrigger(t, find)}`);
   }
 
-  const takeCondition = (c: unknown): boolean => {
-    if (!isObj(c)) return false;
-    const kind = str(c.condition);
-    if (kind === 'and') {
-      const parts = list(c.conditions);
-      const kept = conditions.length;
-      if (parts.every(takeCondition)) return true;
-      conditions.length = kept;
-      return false;
-    }
-    if (kind === 'time') {
-      const [from, to] = [clock(c.after) ?? '00:00', clock(c.before) ?? '23:59'];
-      if ((c.after && !clock(c.after)) || (c.before && !clock(c.before))) return false;
-      conditions.push({ type: 'time', from, to, ...weekdays(c.weekday) });
-      return true;
-    }
-    if (kind === 'sun' && !c.after_offset && !c.before_offset) {
-      const night = c.after === 'sunset' || c.before === 'sunrise';
-      conditions.push({ type: 'sun', is: night ? 'down' : 'up' });
-      return true;
-    }
-    if ((kind !== 'state' && kind !== 'numeric_state') || c.for || c.value_template) return false;
-    const found = entities(c).map(find);
-    if (!found.length || found.some((f) => !f)) return false;
-    const made = (found as Found[]).map((f): Condition | null => {
-      if (kind === 'numeric_state') {
-        const key = numberKey(str(c.attribute));
-        const limits = limitsOf(c);
-        return key && limits && { type: 'state', target: target(f), test: { key, ...limits } };
-      }
-      const words = list(c.state);
-      const test = words.length === 1 && !c.attribute ? stateTest(f.point, String(words[0])) : null;
-      return test && { type: 'state', target: target(f), test };
-    });
-    if (made.some((m) => !m)) return false;
-    conditions.push(...(made as Condition[]));
-    return true;
-  };
   const [only] = rawConditions;
-  let match: Automation['match'] = 'all';
-  if (rawConditions.length === 1 && isObj(only) && only.condition === 'or') {
-    match = 'any';
-    // Each side must become exactly one condition, or "any" would mean something else.
-    for (const part of list(only.conditions)) {
-      const before = conditions.length;
-      if (!takeCondition(part) || conditions.length !== before + 1) {
-        conditions.length = before;
-        lose(`Only if: ${sayCondition(part, find)}`);
-      }
-    }
-  } else for (const c of rawConditions) if (!takeCondition(c)) lose(`Only if: ${sayCondition(c, find)}`);
-
-  for (const a of rawActions) {
-    const made = isObj(a) ? takeAction(a, find) : null;
-    if (made) actions.push(...made);
-    else lose(`Then: ${sayAction(a, find)}`);
+  const either = rawConditions.length === 1 && isObj(only) && only.condition === 'or';
+  const match: Automation['match'] = either ? 'any' : 'all';
+  for (const c of either && isObj(only) ? list(only.conditions) : rawConditions) {
+    const made = toCondition(c, find, house);
+    if (made) conditions.push(made);
+    else lose(`Only if: ${sayCondition(c, find)}`);
   }
+  // Losing one side of an "or" would make it stricter, so then none of it is copied.
+  if (either && conditions.length < list((only as Obj).conditions).length) conditions.length = 0;
+  actions.push(...toActions(rawActions, find, house, lose));
 
   return {
     id: `${connection}/${source.entityId}`,
@@ -316,13 +285,22 @@ export function copyAutomation(
     does: rawActions.map((a) => sayAction(a, find)),
     copy: {
       name: source.name.slice(0, 80) || 'Copied automation',
+      note: (str(config.description) ?? '').slice(0, 1000),
+      group: '',
       // Both would run at the same time, so a copy starts turned off.
       on: false,
       triggers: triggers.slice(0, 20),
       match,
       conditions: conditions.slice(0, 20),
       actions: actions.slice(0, 30),
-      again: config.mode === 'restart' ? 'restart' : 'ignore',
+      again:
+        config.mode === 'restart'
+          ? 'restart'
+          : config.mode === 'queued'
+            ? 'queue'
+            : config.mode === 'parallel'
+              ? 'together'
+              : 'ignore',
       from: 'home-assistant',
     },
     lost,
@@ -340,23 +318,238 @@ function limitsOf(o: Obj): { above?: number; below?: number } | null {
   return limits;
 }
 
+/** The part of a point's state that Home Assistant calls its state. */
+const mainKey = (point: Point) =>
+  ['on', 'active', 'locked', 'playing', 'value', 'level', 'current'].find((k) => k in point.state) ?? null;
+
+/** Time before or after something, such as "-00:45:00". */
+function signedMinutes(v: unknown): number | null {
+  if (v === undefined || v === 0) return 0;
+  const text = typeof v === 'string' ? v.trim() : v;
+  const before = typeof text === 'string' && text.startsWith('-');
+  const size = minutes(typeof text === 'string' ? text.replace(/^[+-]/, '') : text);
+  return size === null || size > 720 ? null : Math.round(before ? -size : size);
+}
+
+function pattern(t: Obj): number | null {
+  const each = (v: unknown) => Number(String(v ?? '').match(/^\/(\d+)$/)?.[1] ?? Number.NaN);
+  const [m, h] = [each(t.minutes), each(t.hours)];
+  if (!Number.isNaN(m) && t.hours === undefined) return m;
+  if (!Number.isNaN(h) && Number(t.minutes ?? 0) === 0) return h * 60;
+  return t.minutes !== undefined && t.hours === undefined && Number(t.minutes) === 0 ? 60 : null;
+}
+
+/** The two calculations people write most: a state that is something, and a number past a limit. */
+function fromTemplate(v: unknown, find: Find): { target: Target; test: Test } | null {
+  const text = str(v)
+    ?.replace(/^\s*\{\{-?|-?\}\}\s*$/g, '')
+    .trim();
+  const is = text?.match(/^is_state\(\s*['"]([\w.]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)$/);
+  if (is) {
+    const found = find(is[1] ?? '');
+    const test = found && stateTest(found.point, is[2] ?? '');
+    return found && test ? { target: target(found), test } : null;
+  }
+  const past = text?.match(
+    /^\(?\s*states\(\s*['"]([\w.]+)['"]\s*\)\s*\|\s*(?:float|int)(?:\([^)]*\))?\s*\)?\s*([<>])\s*(-?\d+(?:\.\d+)?)$/,
+  );
+  const found = past ? find(past[1] ?? '') : null;
+  if (!past || !found) return null;
+  return {
+    target: target(found),
+    test: { key: 'value', ...(past[2] === '>' ? { above: Number(past[3]) } : { below: Number(past[3]) }) },
+  };
+}
+
+/** One condition that means exactly the same, or null. */
+function toCondition(c: unknown, find: Find, house: HouseState): Condition | null {
+  const state = (made: { target: Target; test: Test } | null, forMinutes = 0): Condition | null =>
+    made && { type: 'state', ...made, forMinutes };
+  if (typeof c === 'string') return state(fromTemplate(c, find));
+  if (!isObj(c) || c.enabled === false) return null;
+  const group = (match: 'all' | 'any' | 'none', parts: (Condition | null)[]): Condition | null =>
+    !parts.length || parts.some((p) => !p)
+      ? null
+      : parts.length === 1 && match !== 'none'
+        ? (parts[0] ?? null)
+        : { type: 'group', match, conditions: parts as Condition[] };
+  const inner = (v: unknown) => list(v).map((x) => toCondition(x, find, house));
+  // The short forms: "and:", "or:" and "not:".
+  for (const [word, match] of [
+    ['and', 'all'],
+    ['or', 'any'],
+    ['not', 'none'],
+  ] as const)
+    if (word in c || c.condition === word) return group(match, inner(c[word] ?? c.conditions));
+  const kind = str(c.condition);
+  if (kind === 'template') return state(fromTemplate(c.value_template, find));
+  if (kind === 'time') {
+    const [from, to] = [clock(c.after) ?? '00:00', clock(c.before) ?? '00:00'];
+    if ((c.after && !clock(c.after)) || (c.before && !clock(c.before))) return null;
+    return { type: 'time', from, to: from === to ? '23:59' : to, ...weekdays(c.weekday) };
+  }
+  if (kind === 'sun' && !c.after_offset && !c.before_offset) {
+    // "After sunset" alone ends at midnight.
+    const night: Condition = { type: 'sun', is: 'down' };
+    const half = (from: string, to: string): Condition => ({ type: 'time', from, to });
+    if (c.after === 'sunset' && c.before === 'sunrise') return night;
+    if (c.after === 'sunrise' && c.before === 'sunset') return { type: 'sun', is: 'up' };
+    if (c.after === 'sunset' && !c.before) return group('all', [night, half('12:00', '00:00')]);
+    if (c.before === 'sunrise' && !c.after) return group('all', [night, half('00:00', '12:00')]);
+    if (c.after === 'sunrise' && !c.before)
+      return group('any', [{ type: 'sun', is: 'up' }, half('12:00', '00:00')]);
+    if (c.before === 'sunset' && !c.after)
+      return group('any', [{ type: 'sun', is: 'up' }, half('00:00', '12:00')]);
+    return null;
+  }
+  if ((kind !== 'state' && kind !== 'numeric_state') || c.value_template) return null;
+  const held = minutes(c.for);
+  if (held === null) return null;
+  const parts = entities(c).map((entity): Condition | null => {
+    if (kind === 'state' && house.people.some((p) => p.ref === entity)) {
+      const where = list(c.state);
+      if (where.length !== 1 || held) return null;
+      if (where[0] === 'home' || where[0] === 'not_home')
+        return { type: 'person', who: entity, is: where[0] === 'home' ? 'home' : 'away' };
+      return null;
+    }
+    const f = find(entity);
+    if (!f) return null;
+    if (kind === 'numeric_state') {
+      const key = numberKey(str(c.attribute));
+      const limits = limitsOf(c);
+      return key && limits ? state({ target: target(f), test: { key, ...limits } }, round(held)) : null;
+    }
+    if (c.attribute) return null;
+    return group(
+      'any',
+      list(c.state).map((word) => {
+        const test = stateTest(f.point, String(word));
+        return test && state({ target: target(f), test }, round(held));
+      }),
+    );
+  });
+  return group(c.match === 'any' ? 'any' : 'all', parts);
+}
+
+/** Copies steps one by one. What has no match is named, and the steps around it stay. */
+function toActions(raw: unknown, find: Find, house: HouseState, lose: (what: string) => void): Action[] {
+  const inner = (v: unknown) => toActions(v, find, house, lose);
+  const all = (v: unknown) => {
+    const made = list(v).map((c) => toCondition(c, find, house));
+    return made.length && made.every((c) => c !== null) ? (made as Condition[]) : null;
+  };
+  return list(raw).flatMap((a): Action[] => {
+    const lost = (): Action[] => {
+      lose(`Then: ${sayAction(a, find)}`);
+      return [];
+    };
+    if (!isObj(a)) return lost();
+    if (a.enabled === false) return [];
+    if ('if' in a) {
+      const conditions = all(a.if);
+      return conditions
+        ? [{ type: 'if', match: 'all', conditions, then: inner(a.then), else: inner(a.else) }]
+        : lost();
+    }
+    if ('choose' in a) {
+      const options = list(a.choose).filter(isObj);
+      const made = options.map((o) => ({ conditions: all(o.conditions), then: o.sequence }));
+      // Skipping one case would send its moments to the next.
+      if (!made.length || made.some((o) => !o.conditions)) return lost();
+      return made.reduceRight<Action[]>(
+        (otherwise, o) => [
+          { type: 'if', match: 'all', conditions: o.conditions ?? [], then: inner(o.then), else: otherwise },
+        ],
+        inner(a.default),
+      );
+    }
+    if (isObj(a.repeat)) {
+      const { count, while: during, sequence } = a.repeat;
+      const conditions = during === undefined ? [] : all(during);
+      const actions = inner(sequence);
+      if (!conditions || !actions.length || (during === undefined && typeof count !== 'number'))
+        return lost();
+      return [
+        {
+          type: 'repeat',
+          times: typeof count === 'number' ? Math.min(Math.max(count, 1), 500) : 500,
+          match: 'all',
+          while: conditions,
+          actions,
+        },
+      ];
+    }
+    if ('parallel' in a || 'sequence' in a) return inner(a.parallel ?? a.sequence);
+    if ('stop' in a) return [{ type: 'stop' }];
+    if ('wait_for_trigger' in a || 'wait_template' in a) {
+      const limit = minutes(a.timeout);
+      const made = list(a.wait_for_trigger ?? { condition: 'template', value_template: a.wait_template }).map(
+        (t) =>
+          isObj(t) && (kindOf(t) === 'state' ? t.to !== undefined : true)
+            ? toCondition(
+                { ...t, condition: t.condition ?? kindOf(t), ...(t.to !== undefined && { state: t.to }) },
+                find,
+                house,
+              )
+            : null,
+      );
+      if (limit === null || made.some((c) => !c)) return lost();
+      return [
+        {
+          type: 'until',
+          match: 'any',
+          conditions: made as Condition[],
+          minutes: Math.min(Math.max(round(limit || 1440), 0.1), 1440),
+          late: a.continue_on_timeout === false ? 'stop' : 'continue',
+        },
+      ];
+    }
+    if ('condition' in a) {
+      const condition = toCondition(a, find, house);
+      return condition
+        ? [{ type: 'if', match: 'all', conditions: [condition], then: [], else: [{ type: 'stop' }] }]
+        : lost();
+    }
+    return takeAction(a, find) ?? lost();
+  });
+}
+
+/** Keeps readings in a message. Any other calculation has no match. */
+function message(v: unknown, find: Find): string | null {
+  let whole = true;
+  const text = String(v ?? '').replace(/\{\{-?\s*(.*?)\s*-?\}\}/g, (_, inside: string) => {
+    const entity = inside.match(
+      /^states\(\s*['"]([\w.]+)['"]\s*\)(?:\s*\|\s*(?:float|int|round)(?:\([^)]*\))?)*$/,
+    )?.[1];
+    const found = entity ? find(entity) : null;
+    if (!found) whole = false;
+    return found ? `{${found.device.id}/${found.point.ref}}` : '';
+  });
+  return whole && text.trim() && !text.includes('{%') ? text.slice(0, 300) : null;
+}
+
+/** What Homehub does by itself already, so a copy does not need it. */
+const NOT_NEEDED = new Set(['logbook.log', 'system_log.write', 'homeassistant.update_entity']);
+
 function takeAction(a: Obj, find: Find): Action[] | null {
-  if (a.enabled === false) return [];
   const service = str(a.action) ?? str(a.service);
   if (!service) {
     const wait = 'delay' in a && !template(a.delay) ? minutes(a.delay) : null;
-    return wait ? [{ type: 'wait', minutes: Math.max(0.1, round(wait)) }] : null;
+    return wait ? [{ type: 'wait', minutes: Math.min(Math.max(0.1, round(wait)), 1440) }] : null;
   }
+  if (NOT_NEEDED.has(service)) return [];
   const data = isObj(a.data) ? a.data : {};
   const [domain = '', verb = ''] = service.split('.');
   if (domain === 'notify' || service === 'persistent_notification.create') {
-    const text = str(data.message);
-    return text && !template(text) ? [{ type: 'notify', text: text.slice(0, 300) }] : null;
+    const text = message(data.message, find);
+    return text ? [{ type: 'notify', text }] : null;
   }
   if (isObj(a.target) && (a.target.area_id || a.target.device_id || a.target.label_id)) return null;
   const found = entities(a).map(find);
   if (!found.length || found.some((f) => !f) || JSON.stringify(data).includes('{{')) return null;
   const made = (found as Found[]).map((f): Action | null => {
+    if (verb === 'toggle') return { type: 'toggle', target: target(f) };
     const set = changeFor(verb, data, f.point);
     return set && { type: 'change', target: target(f), set };
   });

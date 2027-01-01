@@ -1,10 +1,9 @@
 import { Download, LogOut, Minus, Pencil, Plus, Trash2, Upload, UserPlus } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import type { Area, Role } from '../../hub/src/config.ts';
 import { isLight } from '../../hub/src/kinds.ts';
 import type { Point } from '../../hub/src/types.ts';
 import { Badge, Button } from './azrty/ui.tsx';
-import { Connections } from './Connections.tsx';
 import { type Me, post, type Ready } from './hub.ts';
 import {
   type Choice,
@@ -22,6 +21,7 @@ import {
   Select,
   useTask,
 } from './parts.tsx';
+import { Services } from './Service.tsx';
 import { moment } from './words.ts';
 
 function Section({
@@ -819,6 +819,7 @@ function System({ hub }: { hub: Ready }) {
           </label>
         </Row>
       </Section>
+      <Backups hub={hub} onRestore={setRestore} />
       <Section title="This Homehub">
         <Row label="Version">{system.version}</Row>
         <Row label="Running since">{moment(system.since)}</Row>
@@ -837,9 +838,61 @@ function System({ hub }: { hub: Ready }) {
   );
 }
 
+/** The backups Homehub makes by itself, one a day. */
+function Backups({ hub, onRestore }: { hub: Ready; onRestore: (backup: unknown) => void }) {
+  const [files, setFiles] = useState<{ file: string; at: string | number; size: number }[] | null>(null);
+  const task = useTask();
+  const { run } = task;
+  const { ask } = hub;
+  const last = hub.health?.system.lastBackup;
+  useEffect(() => {
+    run(async () => setFiles(await ask({ type: 'backups' })));
+  }, [ask, run, last]);
+  return (
+    <Section
+      title="Daily backups"
+      text="Homehub makes one every day and keeps two weeks of them on this computer."
+      foot={
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={task.busy}
+          onClick={() =>
+            run(async () => {
+              await ask({ type: 'make-backup' });
+              setFiles(await ask({ type: 'backups' }));
+            })
+          }
+        >
+          Make one now
+        </Button>
+      }
+    >
+      <Problem error={task.error} />
+      {files?.map((f) => (
+        <Row
+          key={f.file}
+          label={moment(new Date(f.at).toISOString())}
+          text={`${Math.max(1, Math.round(f.size / 1024))} KB`}
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={task.busy}
+            onClick={() => run(async () => onRestore(await ask({ type: 'read-backup', file: f.file })))}
+          >
+            Go back to this
+          </Button>
+        </Row>
+      ))}
+      {files?.length === 0 && <p className="quiet">None yet. The first one comes within a day.</p>}
+    </Section>
+  );
+}
+
 const PARTS: [id: string, label: string, Part: (p: { hub: Ready }) => ReactNode][] = [
   ['rooms', 'Home and rooms', Rooms],
-  ['connections', 'Connections', Connections],
+  ['services', 'Services', Services],
   ['ai', 'The AI', Ai],
   ['lighting', 'Walk-in lighting', Lighting],
   ['people', 'Accounts', People],
@@ -848,7 +901,8 @@ const PARTS: [id: string, label: string, Part: (p: { hub: Ready }) => ReactNode]
 
 export function SettingsPage({ hub, part }: { hub: Ready; part: string | null }) {
   const parts = hub.setup.me.role === 'owner' ? PARTS : PARTS.filter(([id]) => id === 'people');
-  const found = parts.find(([id]) => id === part) ?? parts[0];
+  // The old name of this page is in people's bookmarks.
+  const found = parts.find(([id]) => id === (part === 'connections' ? 'services' : part)) ?? parts[0];
   if (!found) return null;
   const [active, , Part] = found;
   return (

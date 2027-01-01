@@ -19,7 +19,17 @@ import { beforeOf, duration, endsByItself, holds, judge, pointKey, possible } fr
 import { type DeviceRecord, House, type HouseEvent } from './house.ts';
 import { isLight } from './kinds.ts';
 import { type Decision, describe, type Think, toChange } from './mind.ts';
-import type { Activity, AdapterMessage, Change, Device, MindStatus, Point, ServerMessage } from './types.ts';
+import type {
+  Activity,
+  AdapterMessage,
+  Change,
+  Device,
+  LogLevel,
+  MindStatus,
+  Point,
+  ServerMessage,
+  Thought,
+} from './types.ts';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -121,6 +131,10 @@ export async function startHub({
   let stopped = false;
 
   const listeners = new Set<(events: HouseEvent[]) => void>();
+  let onRecord: (entry: Activity) => void = () => {};
+  let onThought: (thought: Omit<Thought, 'id'>) => void = () => {};
+  let onLog: (adapter: string, level: LogLevel, text: string) => void = () => {};
+  let messages: number[] = [];
   /** What already happens without the AI, in words, so it does not fight it. */
   let standing: () => string[] = () => [];
   let onLater: (wish: string) => void = () => {};
@@ -164,6 +178,7 @@ export async function startHub({
     for (const old of activity.splice(ACTIVITY_KEPT)) activities.delete(old.id).catch(warn);
     activities.put(full.id, full).catch(warn);
     bus.log('activity', full).catch(warn);
+    onRecord(full);
     send({ type: 'activity', activity });
     return full;
   }
@@ -330,6 +345,11 @@ export async function startHub({
 
   function onEvents(events: HouseEvent[]) {
     const now = Date.now();
+    for (const event of events)
+      if (event.type === 'point') {
+        const ours = expected.get(pointKey(event.device.id, event.point.ref));
+        event.ours = !!ours && now < ours.until && holds(event.point, ours.set);
+      }
     if (events.length) for (const listener of listeners) listener(events);
     for (const event of events) {
       if (event.type === 'point' && CONTROLLED.has(event.point.kind) && event.before?.known) {
@@ -465,8 +485,16 @@ export async function startHub({
   function onReport(adapter: string, message: AdapterMessage) {
     // A connection that was just stopped may still have messages under way.
     if (!running.has(adapter)) return;
+    messages.push(Date.now());
+    if (message.type === 'log') return onLog(adapter, message.level, message.text);
     if (message.type === 'pairing') return send({ type: 'pairing', adapter, pairing: message.pairing });
     const wasUp = house.snapshot().links[adapter]?.up ?? false;
+    if (message.type === 'link' && message.up !== wasUp)
+      onLog(
+        adapter,
+        message.up ? 'info' : 'error',
+        message.up ? 'Connected' : (message.detail ?? 'The connection was lost'),
+      );
     const { events, touched } = house.apply(adapter, message);
     for (const item of touched) {
       const json = JSON.stringify(item);
@@ -513,6 +541,8 @@ export async function startHub({
     const why = request ? [...reasons, 'A person in the house asks you something'] : reasons;
     reasons = [];
     pushMind();
+    const began = Date.now();
+    let knew = '';
     try {
       const look = describe(
         house.snapshot(),
@@ -523,7 +553,9 @@ export async function startHub({
         settings.areas.map((area) => ({ area, choice: chosen.get(area.name) })),
         { wishes: settings.ai.wishes, standing: standing(), limits: settings.ai },
       );
+      knew = look.text;
       const decision = await think(look);
+      onThought({ at: began, why, knew, answer: decision, problem: null, took: Date.now() - began });
       const before = new Set(activity.map((a) => a.id));
       problem = null;
       for (const action of decision.actions.slice(0, MAX_ACTIONS))
@@ -544,6 +576,8 @@ export async function startHub({
         );
     } catch (error) {
       problem = `The AI could not answer: ${warnText(error)}`;
+      onLog('homehub', 'error', problem);
+      onThought({ at: began, why, knew, answer: null, problem: warnText(error), took: Date.now() - began });
       if (request) say = 'I could not work that out just now. Everything else in the house keeps working.';
     } finally {
       thinking = false;
@@ -756,6 +790,24 @@ export async function startHub({
       return () => listeners.delete(listener);
     },
     settings: () => settings,
+    /** Everything worth keeping for later: what was done, what the AI thought, and what connections say. */
+    keepJournal(to: { record: typeof onRecord; thought: typeof onThought; log: typeof onLog }) {
+      onRecord = to.record;
+      onThought = to.thought;
+      onLog = to.log;
+    },
+    /** Counts a question to the AI that is not about the house right now. The daily limit holds for all. */
+    spend() {
+      if (callsToday() >= callLimit) throw new Error(`Today's limit of ${callLimit} decisions is used up`);
+      calls = { day: today(), calls: callsToday() + 1 };
+      meta.put('calls', calls).catch(warn);
+      pushMind();
+    },
+    messagesPerMinute() {
+      const since = Date.now() - 60_000;
+      messages = messages.filter((at) => at > since);
+      return messages.length;
+    },
     useSettings(next: Settings) {
       settings = next;
       settingsChecked = false;

@@ -200,7 +200,7 @@ export async function draftAutomation(answer: Answer, wish: string, house: House
         return at ? [{ type: 'time', at, ...weekdays(d.days) }] : lose(`the time ${d.at}`);
       }
       case 'sun':
-        return [{ type: 'sun', is: d.is }];
+        return [{ type: 'sun', is: d.is, offset: 0 }];
       case 'person':
         return [{ type: 'person', who: d.who, does: d.does }];
     }
@@ -210,7 +210,7 @@ export async function draftAutomation(answer: Answer, wish: string, house: House
       case 'state': {
         const hit = list.points.get(d.handle);
         return hit
-          ? [{ type: 'state', target: hit.target, test: test(d) }]
+          ? [{ type: 'state', target: hit.target, test: test(d), forMinutes: 0 }]
           : lose('a condition on a device I could not find');
       }
       case 'time': {
@@ -246,6 +246,8 @@ export async function draftAutomation(answer: Answer, wish: string, house: House
   const automation: Automation = {
     id: randomUUID(),
     name: draft.name.trim().slice(0, 80) || 'New automation',
+    note: wish.slice(0, 1000),
+    group: '',
     // People check it first. Nothing the AI wrote runs by itself.
     on: false,
     triggers,

@@ -83,6 +83,8 @@ export function serve(options: {
     if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json'))
       return reply(res, 405, { error: 'Not possible' });
     if (path === '/api/logout') {
+      const gone = vault.whoHas(tokenOf(req));
+      if (gone) setup.access(gone.name, 'Logged out', true);
       vault.endSession(tokenOf(req) ?? '');
       return reply(res, 200, {}, cookie('', 0));
     }
@@ -99,8 +101,10 @@ export function serve(options: {
         : await vault.check(name, password);
     if (!member) {
       failures.set(who, [...failed(who), Date.now()]);
+      setup.access(name.trim() || 'Someone', `Could not log in from ${who}`, false);
       return reply(res, 401, { error: 'That name and password do not match' });
     }
+    setup.access(member.name, `Logged in from ${who}`, true);
     const { token, seconds } = vault.startSession(member.id);
     return reply(res, 200, { me: member }, cookie(token, seconds));
   }

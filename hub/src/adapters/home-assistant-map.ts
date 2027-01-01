@@ -290,6 +290,7 @@ export function toSurroundings(states: Map<string, HaState>): Surroundings {
   const all = [...states.values()];
   const weather = all.find((s) => s.entity_id.startsWith('weather.') && s.state !== 'unknown');
   const sun = states.get('sun.sun')?.state;
+  const next = states.get('sun.sun')?.attributes ?? {};
   return {
     people: all
       .filter((s) => s.entity_id.startsWith('person.'))
@@ -299,6 +300,8 @@ export function toSurroundings(states: Map<string, HaState>): Surroundings {
         home: s.state === 'unknown' || s.state === 'unavailable' ? null : s.state === 'home',
       })),
     sun: sun === 'above_horizon' ? 'up' : sun === 'below_horizon' ? 'down' : null,
+    sunrise: text(next.next_rising) ?? null,
+    sunset: text(next.next_setting) ?? null,
     weather: weather
       ? { condition: weather.state, temperature: num(weather.attributes.temperature) ?? null }
       : null,

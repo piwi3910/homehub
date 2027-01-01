@@ -3,13 +3,16 @@ import {
   Bell,
   ChartLine,
   Clapperboard,
+  HeartPulse,
   House,
   LayoutDashboard,
   LayoutGrid,
   Moon,
   Pause,
   Play,
+  ScrollText,
   Settings as SettingsIcon,
+  Sparkles,
   Sun,
   Unplug,
   Workflow,
@@ -17,21 +20,28 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityPage } from './Activity.tsx';
 import { AddPage } from './Add.tsx';
-import { AutomationPage, AutomationsPage } from './Automations.tsx';
+import { Assistant } from './Assistant.tsx';
+import { AutomationPage } from './AutomationEditor.tsx';
+import { AutomationsPage, RunPage } from './Automations.tsx';
 import { Alert, Button, EmptyState, Sidebar, Topbar } from './azrty/ui.tsx';
 import { DashboardPage, DashboardsPage } from './Dashboards.tsx';
 import { DevicePage } from './Device.tsx';
 import { DevicesPage } from './Devices.tsx';
+import { HealthPage } from './Health.tsx';
 import { HistoryPage } from './History.tsx';
-import { HomePage } from './Home.tsx';
+import { GROUPS, GroupPage, HomePage } from './Home.tsx';
 import { type Hub, type Me, type Ready, useHub, whoAmI } from './hub.ts';
 import { Login } from './Login.tsx';
+import { LogsPage } from './Logs.tsx';
 import { iconOf } from './parts.tsx';
 import { ScenesPage } from './Scenes.tsx';
+import { ServicePage } from './Service.tsx';
 import { SettingsPage } from './Settings.tsx';
+import type { About } from '../../hub/src/types.ts';
 import { moment } from './words.ts';
 
 const read = () => location.hash.replace(/^#\/?/, '').split('/');
+type Route = ReturnType<typeof useRoute>;
 
 function useRoute() {
   const [parts, setParts] = useState(read);
@@ -43,7 +53,8 @@ function useRoute() {
     addEventListener('hashchange', update);
     return () => removeEventListener('hashchange', update);
   }, []);
-  return { page: parts[0] ?? '', part: parts[1] ? decodeURIComponent(parts[1]) : null };
+  const [page = '', part, tab, at] = parts.map(decodeURIComponent);
+  return { page, part: part || null, tab: tab ?? '', at: at || null };
 }
 
 /** Ages such as "3 min ago" must move on even when nothing happens. */
@@ -162,14 +173,26 @@ const TITLES: Record<string, string> = {
   automations: 'Automations',
   automation: 'Automations',
   scenes: 'Scenes',
+  run: 'Automations',
+  service: 'Settings',
+  health: 'Health',
+  logs: 'Logs',
   history: 'History',
   activity: 'Activity',
   settings: 'Settings',
 };
 /** The menu item a page belongs to. */
-const UNDER: Record<string, string> = { device: 'devices', add: 'devices', automation: 'automations' };
+const UNDER: Record<string, string> = {
+  device: 'devices',
+  add: 'devices',
+  automation: 'automations',
+  run: 'automations',
+  service: 'settings',
+  group: '',
+};
 
-function Page({ hub, page, part, now }: { hub: Ready; page: string; part: string | null; now: number }) {
+function Page({ hub, route: { page, part, tab, at }, now }: { hub: Ready; route: Route; now: number }) {
+  const owner = hub.setup.me.role === 'owner';
   switch (page) {
     case 'dashboards':
       return <DashboardsPage hub={hub} />;
@@ -190,7 +213,17 @@ function Page({ hub, page, part, now }: { hub: Ready; page: string; part: string
     case 'history':
       return <HistoryPage hub={hub} />;
     case 'activity':
-      return <ActivityPage hub={hub} />;
+      return <ActivityPage hub={hub} part={part} />;
+    case 'group':
+      return <GroupPage hub={hub} id={part ?? ''} />;
+    case 'run':
+      return <RunPage hub={hub} id={part ?? ''} />;
+    case 'health':
+      return <HealthPage hub={hub} now={now} />;
+    case 'logs':
+      return owner ? <LogsPage hub={hub} /> : <HomePage hub={hub} now={now} />;
+    case 'service':
+      return <ServicePage key={part} hub={hub} id={part ?? ''} tab={tab} at={at} now={now} />;
     case 'settings':
       return <SettingsPage hub={hub} part={part} />;
     default:
@@ -201,7 +234,14 @@ function Page({ hub, page, part, now }: { hub: Ready; page: string; part: string
 function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const hub = useHub(onLoggedOut);
   const now = useNow();
-  const { page, part } = useRoute();
+  const route = useRoute();
+  const { page, part } = route;
+  const [asking, setAsking] = useState<{ start: { about: About; text: string } | null } | null>(null);
+  useEffect(() => {
+    const open = (e: Event) => setAsking({ start: (e as CustomEvent).detail });
+    addEventListener('homehub-ask', open);
+    return () => removeEventListener('homehub-ask', open);
+  }, []);
   const { theme, flip } = useTheme();
   const { house, mind, setup } = hub;
   const questions = hub.activity.filter((a) => a.status === 'asked').length;
@@ -215,7 +255,14 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
         ? ['Devices', part]
         : page === 'device'
           ? ['Devices', house?.devices.find((d) => d.id === part)?.name ?? '']
-          : [TITLES[page] ?? 'Overview'];
+          : page === 'service'
+            ? ['Settings', setup?.connections.find((c) => c.id === part)?.name ?? '']
+            : page === 'group'
+              ? ['Overview', GROUPS.find((g) => g.id === part)?.label ?? '']
+              : [TITLES[page] ?? 'Overview'];
+  const owner = setup?.me.role === 'owner';
+  const ready: Ready | null = house && setup ? { ...hub, house, setup } : null;
+  const problems = hub.health?.issues.filter((i) => !i.hidden && i.level === 'bad').length;
   const active =
     page === 'dashboard' ? `#/dashboard/${part}` : `#/${UNDER[page] ?? (page in TITLES ? page : '')}`;
 
@@ -241,6 +288,8 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
           { href: '#/scenes', label: 'Scenes', icon: Clapperboard },
           { href: '#/history', label: 'History', icon: ChartLine },
           { href: '#/activity', label: 'Activity', icon: ActivityIcon },
+          { href: '#/health', label: 'Health', icon: HeartPulse, badge: problems },
+          ...(owner ? [{ href: '#/logs', label: 'Logs', icon: ScrollText }] : []),
           { href: '#/settings', label: 'Settings', icon: SettingsIcon },
         ]}
         foot={
@@ -272,7 +321,17 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
               {mind.state === 'paused' ? 'Resume' : 'Pause'}
             </Button>
           )}
-          {house && setup && <Notices hub={{ ...hub, house, setup }} />}
+          {ready && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={Sparkles}
+              onClick={() => setAsking(asking ? null : { start: null })}
+            >
+              Ask
+            </Button>
+          )}
+          {ready && <Notices hub={ready} />}
           <Button
             size="sm"
             variant="ghost"
@@ -283,8 +342,8 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
         </Topbar>
         <main>
           <Warnings hub={hub} />
-          {house && setup ? (
-            <Page hub={{ ...hub, house, setup }} page={page} part={part} now={now} />
+          {ready ? (
+            <Page hub={ready} route={route} now={now} />
           ) : (
             <EmptyState
               icon={Unplug}
@@ -294,6 +353,9 @@ function Shell({ onLoggedOut }: { onLoggedOut: () => void }) {
           )}
         </main>
       </div>
+      {asking && ready && (
+        <Assistant hub={ready} page={page} part={part} start={asking.start} onClose={() => setAsking(null)} />
+      )}
     </div>
   );
 }

@@ -110,7 +110,16 @@ export const Trigger = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('button'), target: Target, press: z.string().optional() }),
   z.strictObject({ type: z.literal('time'), at: clock, days }),
-  z.strictObject({ type: z.literal('sun'), is: z.enum(['up', 'down']) }),
+  z.strictObject({
+    type: z.literal('sun'),
+    is: z.enum(['up', 'down']),
+    /** Minutes after it, or before it when negative. */
+    offset: z.number().min(-720).max(720).default(0),
+  }),
+  /** Any change of a point, whatever it becomes. */
+  z.strictObject({ type: z.literal('changed'), target: Target, key: z.string().min(1) }),
+  z.strictObject({ type: z.literal('every'), minutes: z.number().int().min(1).max(1440) }),
+  z.strictObject({ type: z.literal('start') }),
   z.strictObject({
     type: z.literal('person'),
     /** A person's reference, or `first` in and `last` out. */
@@ -121,35 +130,112 @@ export const Trigger = z.discriminatedUnion('type', [
 ]);
 export type Trigger = z.infer<typeof Trigger>;
 
-export const Condition = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('state'), target: Target, test: Test }),
+export type Condition =
+  | { type: 'state'; target: Target; test: Test; forMinutes: number }
+  | { type: 'time'; from: string; to: string; days?: number[] }
+  | { type: 'sun'; is: 'up' | 'down' }
+  | { type: 'people'; are: 'home' | 'away' }
+  | { type: 'person'; who: string; is: 'home' | 'away' }
+  /** Several conditions as one. `none` turns them around. */
+  | { type: 'group'; match: 'all' | 'any' | 'none'; conditions: Condition[] };
+export const Condition: z.ZodType<Condition> = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('state'),
+    target: Target,
+    test: Test,
+    /** How long it must already be so. */
+    forMinutes: z.number().min(0).max(1440).default(0),
+  }),
   z.strictObject({ type: z.literal('time'), from: clock, to: clock, days }),
   z.strictObject({ type: z.literal('sun'), is: z.enum(['up', 'down']) }),
   z.strictObject({ type: z.literal('people'), are: z.enum(['home', 'away']) }),
+  z.strictObject({ type: z.literal('person'), who: z.string(), is: z.enum(['home', 'away']) }),
+  z.strictObject({
+    type: z.literal('group'),
+    match: z.enum(['all', 'any', 'none']),
+    get conditions() {
+      return z.array(Condition).min(1, 'Add a condition to the group').max(20);
+    },
+  }),
 ]);
-export type Condition = z.infer<typeof Condition>;
+const match = z.enum(['all', 'any']).default('all');
 
-export const Action = z.discriminatedUnion('type', [
+export type Action =
+  | { type: 'change'; target: Target; set: z.infer<typeof Change> }
+  | { type: 'toggle'; target: Target }
+  | { type: 'scene'; sceneId: string }
+  | { type: 'wait'; minutes: number }
+  /** Waits until the conditions hold. `minutes` is the longest it waits. */
+  | {
+      type: 'until';
+      match: 'all' | 'any';
+      conditions: Condition[];
+      minutes: number;
+      /** What to do when it took too long. */
+      late: 'continue' | 'stop';
+    }
+  | { type: 'notify'; text: string }
+  | { type: 'ai'; wish: string }
+  | { type: 'automation'; automationId: string; on: boolean }
+  | { type: 'run'; automationId: string }
+  | { type: 'if'; match: 'all' | 'any'; conditions: Condition[]; then: Action[]; else: Action[] }
+  /** A fixed number of times, or while the conditions hold and at most that often. */
+  | { type: 'repeat'; times: number; match: 'all' | 'any'; while: Condition[]; actions: Action[] }
+  | { type: 'stop' };
+export const Action: z.ZodType<Action> = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('toggle'), target: Target }),
+  z.strictObject({
+    type: z.literal('until'),
+    match,
+    conditions: z.array(Condition).min(1, 'Say what to wait for').max(20),
+    minutes: z.number().min(0.1).max(1440),
+    late: z.enum(['continue', 'stop']).default('continue'),
+  }),
+  z.strictObject({ type: z.literal('run'), automationId: id }),
+  z.strictObject({
+    type: z.literal('if'),
+    match,
+    conditions: z.array(Condition).min(1, 'Add a condition').max(20),
+    get then() {
+      return z.array(Action).max(30);
+    },
+    get else() {
+      return z.array(Action).max(30);
+    },
+  }),
+  z.strictObject({
+    type: z.literal('repeat'),
+    times: z.number().int().min(1).max(500),
+    match,
+    while: z.array(Condition).max(20),
+    get actions() {
+      return z.array(Action).min(1, 'Add something to repeat').max(30);
+    },
+  }),
+  z.strictObject({ type: z.literal('stop') }),
   z.strictObject({ type: z.literal('change'), target: Target, set: Change }),
   z.strictObject({ type: z.literal('scene'), sceneId: id }),
-  z.strictObject({ type: z.literal('wait'), minutes: z.number().min(0.1).max(1440) }),
+  z.strictObject({ type: z.literal('wait'), minutes: z.number().min(0.01).max(1440) }),
   z.strictObject({ type: z.literal('notify'), text: z.string().trim().min(1).max(300) }),
   /** Hands the moment to the AI, with what people want from it. */
   z.strictObject({ type: z.literal('ai'), wish: z.string().trim().min(1).max(300) }),
   z.strictObject({ type: z.literal('automation'), automationId: id, on: z.boolean() }),
 ]);
-export type Action = z.infer<typeof Action>;
 
 export const Automation = z.strictObject({
   id,
   name,
+  /** What it is for, in the people's own words. */
+  note: z.string().trim().max(1000).default(''),
+  /** To find it again in a long list. */
+  group: z.string().trim().max(40).default(''),
   on: z.boolean(),
   triggers: z.array(Trigger).max(20),
-  match: z.enum(['all', 'any']).default('all'),
+  match,
   conditions: z.array(Condition).max(20),
   actions: z.array(Action).min(1, 'Add at least one thing to do').max(30),
   /** What happens when it is triggered again while it still runs. */
-  again: z.enum(['restart', 'ignore']).default('restart'),
+  again: z.enum(['restart', 'ignore', 'queue', 'together']).default('restart'),
   from: z.enum(['you', 'ai', 'home-assistant']).default('you'),
 });
 export type Automation = z.infer<typeof Automation>;
@@ -160,7 +246,20 @@ export interface Run {
   at: string;
   because: string;
   result: 'running' | 'done' | 'would' | 'not-met' | 'failed' | 'stopped';
-  steps: { text: string; ok: boolean; detail?: string }[];
+  /** What the conditions were at that moment. */
+  checks?: { text: string; ok: boolean }[];
+  steps: Step[];
+  /** How long it took, in milliseconds. */
+  took?: number;
+}
+export interface Step {
+  text: string;
+  ok: boolean;
+  detail?: string;
+  /** How deep it sits inside choices and repeats. */
+  depth?: number;
+  at?: string;
+  took?: number;
 }
 
 export const Scene = z.strictObject({
@@ -177,7 +276,13 @@ export type Scene = z.infer<typeof Scene>;
 // --- Dashboards --------------------------------------------------------------------------------------
 
 const width = z.number().int().min(1).max(4).default(1);
-const base = { id, width, title: z.string().trim().max(80).optional() };
+const base = {
+  id,
+  width,
+  title: z.string().trim().max(80).optional(),
+  /** Taller cards show more, such as a larger graph. */
+  height: z.number().int().min(1).max(4).optional(),
+};
 
 export const Card = z.discriminatedUnion('type', [
   z.strictObject({ ...base, type: z.literal('point'), target: Target }),
@@ -194,6 +299,10 @@ export const Card = z.discriminatedUnion('type', [
   z.strictObject({ ...base, type: z.literal('note'), text: z.string().max(2000) }),
   z.strictObject({ ...base, type: z.literal('people') }),
   z.strictObject({ ...base, type: z.literal('weather') }),
+  z.strictObject({ ...base, type: z.literal('clock') }),
+  z.strictObject({ ...base, type: z.literal('health') }),
+  /** Several points in one card, one line each. */
+  z.strictObject({ ...base, type: z.literal('list'), targets: z.array(Target).min(1).max(30) }),
   z.strictObject({ ...base, type: z.literal('talk') }),
   z.strictObject({ ...base, type: z.literal('activity') }),
 ]);

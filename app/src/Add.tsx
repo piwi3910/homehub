@@ -133,7 +133,7 @@ function PairZigbee({ hub }: { hub: Ready }) {
         <Alert title={`Homehub only watches ${watched[0]?.name}`}>
           Pairing opens the Zigbee network, which changes something in your home. Let people control this
           connection first, in{' '}
-          <a className="more" href="#/settings/connections">
+          <a className="more" href="#/settings/services">
             Settings
           </a>
           .

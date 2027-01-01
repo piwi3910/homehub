@@ -99,6 +99,9 @@ export interface Person {
 export interface Surroundings {
   people: Person[];
   sun: 'up' | 'down' | null;
+  /** When it next comes up and goes down. */
+  sunrise?: string | null;
+  sunset?: string | null;
   weather: { condition: string; temperature: number | null } | null;
 }
 
@@ -109,7 +112,10 @@ export type AdapterMessage =
   /** The full list of devices the source has. Anything else is gone. */
   | { type: 'present'; refs: string[] }
   | { type: 'surroundings'; surroundings: Surroundings }
-  | { type: 'pairing'; pairing: Pairing };
+  | { type: 'pairing'; pairing: Pairing }
+  | { type: 'log'; level: LogLevel; text: string };
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 /** What happens while the home is open for new devices. */
 export interface Pairing {
@@ -204,6 +210,7 @@ export type ServerMessage =
   | { type: 'setup'; setup: Setup }
   | { type: 'foreign'; automations: ForeignAutomation[] }
   | { type: 'pairing'; adapter: string; pairing: Pairing }
+  | { type: 'health'; health: Health }
   /** The answer to one request, with the number the app gave it. */
   | { type: 'reply'; id: number; result?: unknown; error?: string }
   | { type: 'error'; message: string };
@@ -220,6 +227,8 @@ export interface ConnectionView {
   /** What it can do besides reading and controlling. */
   canPair: boolean;
   canImport: boolean;
+  /** Whether it has a Zigbee network that Homehub can show. */
+  zigbee: boolean;
 }
 
 export interface Notice {
@@ -283,4 +292,188 @@ export interface Found {
   /** Null when Homehub cannot connect to it yet. */
   type: ConnectionType | null;
   connected: boolean;
+}
+
+// --- Zigbee ------------------------------------------------------------------------------------------
+
+/** A device that controls another one directly, also when everything else is off. */
+export interface ZigbeeLink {
+  to: { ref: string } | { group: number };
+  name: string;
+  clusters: string[];
+}
+
+export interface ZigbeeDeviceView {
+  /** Its address in the Zigbee network. */
+  ref: string;
+  /** Its reference in the connection Homehub has, to find the device page. */
+  source: string | null;
+  name: string;
+  type: 'coordinator' | 'router' | 'end';
+  vendor: string | null;
+  model: string | null;
+  about: string | null;
+  power: string | null;
+  firmware: string | null;
+  built: string | null;
+  supported: boolean;
+  disabled: boolean;
+  interview: string | null;
+  heardAt: string | null;
+  /** 0 to 255. */
+  signal: number | null;
+  battery: number | null;
+  messagesPerMinute: number | null;
+  /** How often it left the network since Zigbee2MQTT started. */
+  left: number | null;
+  /** Null when its firmware cannot be updated this way. */
+  update: {
+    state: string;
+    progress: number | null;
+    /** Seconds. */
+    remaining: number | null;
+    installed: string | null;
+    latest: string | null;
+  } | null;
+  links: ZigbeeLink[];
+  /** Whether it can control other devices directly, as a remote does. */
+  canLink: boolean;
+  options: Record<string, unknown>;
+  /** Settings for this kind of device. */
+  choices: {
+    key: string;
+    label: string;
+    about: string | null;
+    type: string;
+    values?: string[];
+    min?: number;
+    max?: number;
+    unit?: string;
+  }[];
+}
+
+export interface ZigbeeMap {
+  at: string;
+  nodes: { ref: string; name: string; type: 'coordinator' | 'router' | 'end'; failed: boolean }[];
+  /** `parent` marks the way a device without its own routing takes. */
+  links: { from: string; to: string; quality: number; parent: boolean }[];
+}
+
+export interface ZigbeeView {
+  online: boolean | null;
+  version: string | null;
+  coordinator: string | null;
+  channel: number | null;
+  permitJoin: boolean;
+  restartRequired: boolean;
+  canChange: boolean;
+  devices: ZigbeeDeviceView[];
+  groups: { id: number; name: string; members: string[] }[];
+  /** The last map people asked for. Making one keeps the network busy. */
+  map: ZigbeeMap | null;
+  health: {
+    at: string;
+    /** Seconds. */
+    uptime: number | null;
+    memory: number | null;
+    load: number | null;
+    mqtt: boolean | null;
+    queued: number | null;
+  } | null;
+}
+
+// --- What happened, and how the home is doing ---------------------------------------------------------
+
+export interface LogEntry {
+  id: number;
+  /** The last time it was said, and the first. */
+  at: number;
+  first: number;
+  level: LogLevel;
+  /** `homehub`, or the id of a connection. */
+  source: string;
+  text: string;
+  times: number;
+}
+
+/** `event` is what the house did by itself or by hand. The rest is what someone or something did with it. */
+export type AuditKind = 'person' | 'ai' | 'rule' | 'automation' | 'event' | 'setup' | 'service' | 'access';
+
+export interface AuditEntry {
+  id: string;
+  at: number;
+  who: string;
+  kind: AuditKind;
+  what: string;
+  why: string;
+  status: ActivityStatus;
+  /** The device, automation or other thing it is about. */
+  item: string | null;
+  /** What people set up, before and after. */
+  before: unknown;
+  after: unknown;
+}
+
+/** One decision of the AI, with everything it knew. */
+export interface Thought {
+  id: string;
+  at: number;
+  why: string[];
+  knew: string;
+  answer: unknown;
+  problem: string | null;
+  /** Milliseconds. */
+  took: number;
+}
+
+export interface Issue {
+  /** Stays the same while the problem does, so people can hide it. */
+  id: string;
+  level: 'bad' | 'warn' | 'info';
+  area: 'connections' | 'devices' | 'zigbee' | 'automations' | 'ai' | 'system';
+  title: string;
+  text: string;
+  /** What it is about, when there is more than one. */
+  items?: { name: string; detail: string; href?: string }[];
+  /** Where it can be solved. */
+  fix?: { label: string; href: string };
+  hidden: boolean;
+}
+
+export interface Health {
+  at: string;
+  issues: Issue[];
+  system: {
+    since: string;
+    /** Megabytes. */
+    memory: number;
+    history: number;
+    journal: number;
+    free: number | null;
+    node: string;
+    messagesPerMinute: number;
+    lastBackup: string | null;
+    errorsToday: number;
+  };
+}
+
+/** What people talk about when they ask the AI on a page. */
+export type About =
+  | { kind: 'page'; page: string }
+  | { kind: 'device'; id: string }
+  | { kind: 'automation'; id: string }
+  | { kind: 'run'; id: string }
+  | { kind: 'service'; id: string }
+  | { kind: 'health' }
+  | { kind: 'log'; text: string };
+
+/** What the AI suggests to set up. Nothing of it happens before someone says yes. */
+export interface Advice {
+  say: string;
+  /** Names and rooms it would change. */
+  changes: { deviceId: string; device: string; name?: string; room?: string }[];
+  automation: { automation: Automation; missing: string[] } | null;
+  dashboard: Dashboard | null;
+  /** Whether the house itself was asked to do something. */
+  asked: boolean;
 }
