@@ -3,23 +3,26 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronLeft,
   Download,
+  GripVertical,
   LayoutDashboard,
   Pencil,
   Play,
   Plus,
   Trash2,
   TriangleAlert,
+  Undo2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from 'react';
 import type { Card, Dashboard } from '../../hub/src/config.ts';
 import { findTarget, pointName } from '../../hub/src/sentences.ts';
 import type { Point } from '../../hub/src/types.ts';
 import { ActivityList } from './Activity.tsx';
 import { Alert, Badge, Button, EmptyState, Switch } from './azrty/ui.tsx';
 import { Graph } from './Chart.tsx';
-import { Controls } from './Controls.tsx';
 import { Wish } from './editors.tsx';
+import { IssueList } from './Health.tsx';
 import { Around, RoomCard, Talk } from './Home.tsx';
 import type { Ready } from './hub.ts';
 import {
@@ -39,7 +42,8 @@ import {
   TargetSelect,
   useTask,
 } from './parts.tsx';
-import { alarming, NO_ROOM, reading, rooms, UNKNOWN } from './words.ts';
+import { Tile } from './tiles.tsx';
+import { NO_ROOM, rooms, UNKNOWN } from './words.ts';
 
 type Section = Dashboard['sections'][number];
 
@@ -54,8 +58,23 @@ const CARD_TYPES: [Card['type'], string][] = [
   ['weather', 'The weather'],
   ['talk', 'Talk to Homehub'],
   ['activity', 'What happened'],
+  ['list', 'A list of devices'],
+  ['clock', 'The time'],
+  ['health', 'What needs a look'],
   ['note', 'A note'],
 ];
+/** Rows a card takes when nobody chose a height. Anything that needs more grows by itself. */
+const ROWS: Partial<Record<Card['type'], number>> = {
+  graph: 2,
+  room: 3,
+  list: 3,
+  activity: 4,
+  talk: 2,
+  health: 2,
+  people: 2,
+  gauge: 2,
+};
+const rowsOf = (card: Card) => card.height ?? ROWS[card.type] ?? 1;
 
 const numeric = (p: Point) =>
   typeof (p.state.value ?? p.state.current ?? p.state.level) === 'number' && !p.hidden;
@@ -73,14 +92,7 @@ function CardBody({ hub, card }: { hub: Ready; card: Card }) {
     case 'point': {
       const found = findTarget(house, card.target);
       if (!found) return <Gone what="This device is gone" />;
-      const { device, point } = found;
-      return (
-        <div className={`tile${alarming(point, device) ? ' tile--alarm' : ''}`}>
-          <a href={`#/device/${device.id}`}>{card.title || pointName(device, point)}</a>
-          <span className="tile__value">{reading(point, device)}</span>
-          <Controls device={device} point={point} send={hub.send} />
-        </div>
-      );
+      return <Tile bare hub={hub} {...found} title={card.title} />;
     }
     case 'graph':
       return (
@@ -171,6 +183,33 @@ function CardBody({ hub, card }: { hub: Ready; card: Card }) {
         </div>
       );
     }
+    case 'list':
+      return (
+        <>
+          {card.title && <h3 className="cardtitle">{card.title}</h3>}
+          <div className="things things--list">
+            {card.targets.map((t, i) => {
+              const found = findTarget(house, t);
+              return found ? (
+                <Tile key={i} bare hub={hub} {...found} />
+              ) : (
+                <Gone key={i} what="This device is gone" />
+              );
+            })}
+          </div>
+        </>
+      );
+    case 'clock':
+      return <Clock />;
+    case 'health': {
+      const issues = hub.health?.issues.filter((i) => !i.hidden && i.level !== 'info') ?? [];
+      return (
+        <>
+          <h3 className="cardtitle">Needs a look</h3>
+          {issues.length ? <IssueList issues={issues.slice(0, 6)} /> : <p className="quiet">All is well.</p>}
+        </>
+      );
+    }
     case 'note':
       return (
         <>
@@ -204,6 +243,20 @@ function CardBody({ hub, card }: { hub: Ready; card: Card }) {
         <p className="quiet">Nothing yet.</p>
       );
   }
+}
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="bigclock">
+      <time>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+      <small>{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</small>
+    </div>
+  );
 }
 
 /** Cards that bring their own frame. */
@@ -244,6 +297,8 @@ function CardForm({
         return setup.automations[0] ? { ...base, type, automationId: setup.automations[0].id } : null;
       case 'note':
         return { ...base, type, text: '' };
+      case 'list':
+        return any ? { ...base, type, targets: [any.target] } : null;
       case 'talk':
       case 'activity':
         return { ...base, width: 2, type };
@@ -251,11 +306,16 @@ function CardForm({
         return { ...base, type };
     }
   }
-  const possible = CARD_TYPES.filter(([type]) => make(type));
-  const named = card && ['point', 'graph', 'gauge', 'scene', 'automation', 'note'].includes(card.type);
+  const possible = CARD_TYPES.flatMap(([type, label]) => {
+    const sample = make(type);
+    return sample ? [{ label, sample }] : [];
+  });
+  const named =
+    card && ['point', 'graph', 'gauge', 'scene', 'automation', 'note', 'list'].includes(card.type);
   return (
     <Modal
-      title={start ? 'Change this card' : 'Add a card'}
+      wide
+      title={start ? 'Change this card' : card ? 'Set up the card' : 'Add a card'}
       onClose={onClose}
       onSubmit={() => card && onDone(card)}
       actions={
@@ -269,13 +329,30 @@ function CardForm({
         </>
       }
     >
-      <Field label="What it shows">
-        <Select
-          value={card?.type ?? ''}
-          options={[...(card ? [] : [['', 'Choose'] as [string, string]]), ...possible]}
-          onChange={(e) => setCard(make(e.target.value as Card['type']))}
-        />
-      </Field>
+      {!card && (
+        <div className="cardpicker">
+          {possible.map(({ label, sample }) => (
+            <button key={sample.type} type="button" className="sample" onClick={() => setCard(sample)}>
+              <strong>{label}</strong>
+              <span className={BARE.has(sample.type) ? '' : 'az-card boardcard'} inert>
+                <CardBody hub={hub} card={sample} />
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {card && (
+        <div className="preview">
+          <div className={BARE.has(card.type) ? '' : 'az-card boardcard'} inert>
+            <CardBody hub={hub} card={card} />
+          </div>
+          {!start && (
+            <Button size="sm" variant="ghost" icon={ChevronLeft} onClick={() => setCard(null)}>
+              Another kind
+            </Button>
+          )}
+        </div>
+      )}
       {(card?.type === 'point' || card?.type === 'gauge') && (
         <Field label="Device">
           <TargetSelect
@@ -296,7 +373,7 @@ function CardForm({
           </Field>
         </div>
       )}
-      {card?.type === 'graph' && (
+      {(card?.type === 'graph' || card?.type === 'list') && (
         <>
           <div className="az-field">
             <span className="az-field__label">Devices</span>
@@ -319,7 +396,7 @@ function CardForm({
                 )}
               </div>
             ))}
-            {card.targets.length < 6 && (
+            {card.targets.length < (card.type === 'list' ? 30 : 6) && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -333,22 +410,24 @@ function CardForm({
               </Button>
             )}
           </div>
-          <Field label="How long">
-            <Select
-              value={String(card.hours)}
-              options={[
-                ['6', '6 hours'],
-                ['24', 'A day'],
-                ['48', 'Two days'],
-                ['168', 'A week'],
-                ['720', '30 days'],
-                ...([6, 24, 48, 168, 720].includes(card.hours)
-                  ? []
-                  : [[String(card.hours), `${card.hours} hours`] as [string, string]]),
-              ]}
-              onChange={(e) => setCard({ ...card, hours: Number(e.target.value) })}
-            />
-          </Field>
+          {card.type === 'graph' && (
+            <Field label="How long">
+              <Select
+                value={String(card.hours)}
+                options={[
+                  ['6', '6 hours'],
+                  ['24', 'A day'],
+                  ['48', 'Two days'],
+                  ['168', 'A week'],
+                  ['720', '30 days'],
+                  ...([6, 24, 48, 168, 720].includes(card.hours)
+                    ? []
+                    : [[String(card.hours), `${card.hours} hours`] as [string, string]]),
+                ]}
+                onChange={(e) => setCard({ ...card, hours: Number(e.target.value) })}
+              />
+            </Field>
+          )}
         </>
       )}
       {card?.type === 'room' && (
@@ -399,20 +478,91 @@ function CardForm({
         </Field>
       )}
       {card && (
-        <Field label="Width">
-          <Select
-            value={String(card.width)}
-            options={[
-              ['1', 'Small'],
-              ['2', 'Half'],
-              ['3', 'Three quarters'],
-              ['4', 'Full width'],
-            ]}
-            onChange={(e) => setCard({ ...card, width: Number(e.target.value) })}
-          />
-        </Field>
+        <div className="halves">
+          <Field label="Width">
+            <Select
+              value={String(card.width)}
+              options={[
+                ['1', 'Small'],
+                ['2', 'Half'],
+                ['3', 'Three quarters'],
+                ['4', 'Full width'],
+              ]}
+              onChange={(e) => setCard({ ...card, width: Number(e.target.value) })}
+            />
+          </Field>
+          <Field label="Height">
+            <Select
+              value={String(card.height ?? '')}
+              options={[
+                ['', 'As it needs'],
+                ['1', '1 row'],
+                ['2', '2 rows'],
+                ['3', '3 rows'],
+                ['4', '4 rows'],
+              ]}
+              onChange={(e) => {
+                const { height: _, ...rest } = card;
+                setCard(e.target.value ? { ...rest, height: Number(e.target.value) } : rest);
+              }}
+            />
+          </Field>
+        </div>
       )}
     </Modal>
+  );
+}
+
+/** The corner people pull to make a card larger. */
+function Grip({ card, onSize }: { card: Card; onSize: (size: { width: number; height: number }) => void }) {
+  const size = useRef<{ width: number; height: number } | null>(null);
+  const measure = (e: PointerEvent<HTMLElement>) => {
+    const box = e.currentTarget.parentElement;
+    const grid = box?.parentElement;
+    if (!box || !grid) return null;
+    const style = getComputedStyle(grid);
+    const columns = style.gridTemplateColumns.split(' ');
+    const gap = Number.parseFloat(style.columnGap) || 0;
+    const column = Number.parseFloat(columns[0] ?? '') + gap;
+    const row = Number.parseFloat(style.getPropertyValue('--row')) + gap;
+    const { left, top } = box.getBoundingClientRect();
+    const fit = (pulled: number, one: number, most: number) =>
+      Math.max(1, Math.min(most, Math.round((pulled + gap) / one)));
+    return {
+      width: fit(e.clientX - left, column, columns.length),
+      height: fit(e.clientY - top, row, 4),
+    };
+  };
+  return (
+    <span
+      className="boardcard__grip"
+      aria-hidden
+      // Pulling the corner must not start to drag the card.
+      draggable
+      onDragStart={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        size.current = { width: card.width, height: rowsOf(card) };
+      }}
+      onPointerMove={(e) => {
+        const box = e.currentTarget.parentElement;
+        const next = size.current && measure(e);
+        if (!next || !box) return;
+        size.current = next;
+        box.style.gridColumn = `span ${next.width}`;
+        box.style.setProperty('--rows', String(next.height));
+      }}
+      onPointerUp={(e) => {
+        const box = e.currentTarget.parentElement;
+        if (box) box.style.gridColumn = '';
+        if (size.current) onSize(size.current);
+        size.current = null;
+      }}
+    />
   );
 }
 
@@ -425,7 +575,13 @@ const moved = <T,>(items: T[], from: number, to: number) => {
 export function DashboardPage({ hub, id }: { hub: Ready; id: string }) {
   const saved = hub.setup.dashboards.find((d) => d.id === id);
   // While someone edits, updates from elsewhere must not throw their work away.
-  const [work, setWork] = useState<Dashboard | null>(null);
+  const [work, setWorkNow] = useState<Dashboard | null>(null);
+  const [past, setPast] = useState<Dashboard[]>([]);
+  const [held, setHeld] = useState<string | null>(null);
+  const setWork = (next: Dashboard | null) => {
+    setPast(next && work ? [...past.slice(-40), work] : []);
+    setWorkNow(next);
+  };
   const [form, setForm] = useState<{ section: string; card: Card | null } | null>(null);
   const [removing, setRemoving] = useState(false);
   const task = useTask();
@@ -442,6 +598,20 @@ export function DashboardPage({ hub, id }: { hub: Ready; id: string }) {
   const put = (part: Partial<Dashboard>) => setWork({ ...board, ...part });
   const putSection = (sid: string, part: Partial<Section>) =>
     put({ sections: board.sections.map((s) => (s.id === sid ? { ...s, ...part } : s)) });
+  /** Puts the held card before another one, or at the end of a section. */
+  const drop = (section: string, before: string | null) => {
+    setHeld(null);
+    const card = board.sections.flatMap((s) => s.cards).find((c) => c.id === held);
+    if (!card || before === held) return;
+    put({
+      sections: board.sections.map((s) => {
+        const cards = s.cards.filter((c) => c.id !== held);
+        if (s.id !== section) return { ...s, cards };
+        const at = cards.findIndex((c) => c.id === before);
+        return { ...s, cards: cards.toSpliced(at < 0 ? cards.length : at, 0, card) };
+      }),
+    });
+  };
   const save = () =>
     task.run(async () => {
       if (work) await hub.ask({ type: 'save-dashboard', dashboard: work });
@@ -454,6 +624,17 @@ export function DashboardPage({ hub, id }: { hub: Ready; id: string }) {
           <>
             <Button variant="ghost" icon={Trash2} onClick={() => setRemoving(true)}>
               Remove
+            </Button>
+            <Button
+              variant="ghost"
+              icon={Undo2}
+              disabled={!past.length}
+              onClick={() => {
+                setWorkNow(past.at(-1) ?? null);
+                setPast(past.slice(0, -1));
+              }}
+            >
+              Undo
             </Button>
             <Button variant="secondary" onClick={() => setWork(null)}>
               Cancel
@@ -511,18 +692,51 @@ export function DashboardPage({ hub, id }: { hub: Ready; id: string }) {
           ) : (
             section.title && <h2 className="type-h2">{section.title}</h2>
           )}
-          <div className="board__cards">
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: each card has buttons that do the same */}
+          <div
+            className="board__cards"
+            onDragOver={(e) => held && e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              drop(section.id, null);
+            }}
+          >
             {section.cards.map((card, ci) => (
+              // biome-ignore lint/a11y/noStaticElementInteractions: see above
               <div
                 key={card.id}
-                className={`${BARE.has(card.type) ? '' : 'az-card boardcard '}w${card.width}${work ? ' boardcard--edit' : ''}`}
+                className={`${BARE.has(card.type) ? 'boardcard--bare ' : 'az-card boardcard '}w${card.width}${work ? ' boardcard--edit' : ''}${held === card.id ? ' boardcard--held' : ''}`}
+                style={{ '--rows': rowsOf(card) } as CSSProperties}
+                draggable={!!work}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', card.id);
+                  setHeld(card.id);
+                }}
+                onDragEnd={() => setHeld(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  drop(section.id, card.id);
+                }}
               >
                 {/* While someone edits, a click must not switch a light. */}
                 <div inert={!!work}>
                   <CardBody hub={hub} card={card} />
                 </div>
                 {work && (
+                  <Grip
+                    card={card}
+                    onSize={(size) =>
+                      putSection(section.id, {
+                        cards: section.cards.map((c) => (c.id === card.id ? { ...c, ...size } : c)),
+                      })
+                    }
+                  />
+                )}
+                {work && (
                   <div className="boardcard__tools">
+                    <GripVertical size={15} aria-hidden />
                     <IconButton
                       icon={ArrowLeft}
                       label="Move earlier"

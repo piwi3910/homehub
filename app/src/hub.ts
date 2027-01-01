@@ -3,6 +3,7 @@ import type { ClientRequest } from '../../hub/src/request.ts';
 import type {
   Activity,
   ForeignAutomation,
+  Health,
   HouseState,
   MindStatus,
   Pairing,
@@ -24,6 +25,7 @@ export interface HubView {
   scenarios: { id: string; label: string }[];
   foreign: ForeignAutomation[] | null;
   pairing: Record<string, Pairing>;
+  health: Health | null;
   error: string | null;
 }
 
@@ -37,6 +39,7 @@ const EMPTY: HubView = {
   scenarios: [],
   foreign: null,
   pairing: {},
+  health: null,
   error: null,
 };
 
@@ -56,6 +59,8 @@ function merge(view: HubView, message: Exclude<ServerMessage, { type: 'reply' }>
       return { ...view, foreign: message.automations };
     case 'pairing':
       return { ...view, pairing: { ...view.pairing, [message.adapter]: message.pairing } };
+    case 'health':
+      return { ...view, health: message.health };
     case 'error':
       return { ...view, error: message.message };
   }

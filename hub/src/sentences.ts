@@ -53,6 +53,23 @@ const nameOf = (names: Names, target: Target) => {
   return found ? pointName(found.device, found.point) : 'a device that is gone';
 };
 
+const READING = /\{([\w-]+)\/([^{}]+)\}/g;
+/** A message can hold readings as {device/point}. This shows which. */
+export const withNames = (text: string, house: HouseState) =>
+  text.replace(READING, (_, deviceId: string, point: string) => {
+    const found = findTarget(house, { deviceId, point });
+    return `{${found ? pointName(found.device, found.point) : 'gone'}}`;
+  });
+/** The message with what the readings are now. */
+export const withReadings = (text: string, house: HouseState) =>
+  text.replace(READING, (_, deviceId: string, ref: string) => {
+    const found = findTarget(house, { deviceId, point: ref });
+    if (!found?.point.known || found.device.doubt) return 'unknown';
+    const { value, current, on, active, level } = found.point.state;
+    const now = value ?? current ?? (on === undefined ? undefined : on ? 'on' : 'off') ?? active ?? level;
+    return `${now ?? 'unknown'}${found.point.unit ? ` ${found.point.unit}` : ''}`;
+  });
+
 const YES_NO: Partial<Record<Kind, [yes: string, no: string]>> = {
   contact: ['opens', 'closes'],
   motion: ['sees movement', 'sees no more movement'],
@@ -122,8 +139,18 @@ export function triggerText(trigger: Trigger, names: Names): string {
       return `${nameOf(names, trigger.target)} is pressed${trigger.press ? ` (${trigger.press.replaceAll('_', ' ')})` : ''}`;
     case 'time':
       return `It is ${trigger.at}${daysText(trigger.days)}`;
-    case 'sun':
+    case 'sun': {
+      const sun = trigger.is === 'up' ? 'sunrise' : 'sunset';
+      if (trigger.offset)
+        return `It is ${minutesText(Math.abs(trigger.offset))} ${trigger.offset < 0 ? 'before' : 'after'} ${sun}`;
       return trigger.is === 'up' ? 'The sun comes up' : 'The sun goes down';
+    }
+    case 'changed':
+      return `${nameOf(names, trigger.target)}${WHAT[trigger.key] ?? ''} changes`;
+    case 'every':
+      return `Every ${minutesText(trigger.minutes).replace(/^1 (?=minute|hour)/, '')}`;
+    case 'start':
+      return 'Homehub starts';
     case 'person': {
       const person = names.house.people.find((p) => p.ref === trigger.who)?.name;
       if (trigger.does === 'arrives')
@@ -137,16 +164,28 @@ export function triggerText(trigger: Trigger, names: Names): string {
   }
 }
 
+const soft = (text: string) => text.replace(/^(The|It|Someone|Nobody|Not) /, (word) => word.toLowerCase());
+
+/** Conditions as part of a sentence. */
+export const together = (conditions: Condition[], match: 'all' | 'any', names: Names): string =>
+  conditions.map((c) => soft(conditionText(c, names))).join(match === 'any' ? ', or ' : ', and ');
+
 export function conditionText(condition: Condition, names: Names): string {
   switch (condition.type) {
     case 'state':
-      return testText(names, condition.target, condition.test, false);
+      return `${testText(names, condition.target, condition.test, false)}${condition.forMinutes ? `, for at least ${minutesText(condition.forMinutes)}` : ''}`;
     case 'time':
       return `It is between ${condition.from} and ${condition.to}${daysText(condition.days)}`;
     case 'sun':
       return condition.is === 'up' ? 'The sun is up' : 'The sun is down';
     case 'people':
       return condition.are === 'home' ? 'Someone is home' : 'Nobody is home';
+    case 'person':
+      return `${names.house.people.find((p) => p.ref === condition.who)?.name ?? 'Someone'} is ${condition.is === 'home' ? 'home' : 'away'}`;
+    case 'group': {
+      const parts = together(condition.conditions, condition.match === 'all' ? 'all' : 'any', names);
+      return condition.match === 'none' ? `Not true: ${parts}` : `(${parts})`;
+    }
   }
 }
 
@@ -168,12 +207,26 @@ export function actionText(action: Action, names: Names): string {
   switch (action.type) {
     case 'change':
       return changeText(nameOf(names, action.target), action.set);
+    case 'toggle':
+      return `Turn ${nameOf(names, action.target)} on or off, whichever it is not`;
+    case 'until':
+      return `Wait until ${together(action.conditions, action.match, names)}, at most ${minutesText(action.minutes)}`;
+    case 'run':
+      return `Run the automation ${names.automations.find((a) => a.id === action.automationId)?.name ?? 'that is gone'}`;
+    case 'if':
+      return `If ${together(action.conditions, action.match, names)}`;
+    case 'repeat':
+      return action.while.length
+        ? `Repeat while ${together(action.while, action.match, names)}, at most ${action.times} times`
+        : `Repeat ${action.times} times`;
+    case 'stop':
+      return 'Stop here';
     case 'scene':
       return `Start the scene ${names.scenes.find((s) => s.id === action.sceneId)?.name ?? 'that is gone'}`;
     case 'wait':
       return `Wait ${minutesText(action.minutes)}`;
     case 'notify':
-      return `Tell you "${action.text}"`;
+      return `Tell you "${withNames(action.text, names.house)}"`;
     case 'ai':
       return `Let the AI decide: "${action.wish}"`;
     case 'automation':
@@ -186,8 +239,17 @@ const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 export function automationText(a: Automation, names: Names): string {
   const when = a.triggers.map((t) => triggerText(t, names)).join(', or ');
-  const only = a.conditions
-    .map((c) => conditionText(c, names).replace(/^(The|It|Someone|Nobody) /, (w) => w.toLowerCase()))
-    .join(a.match === 'any' ? ', or ' : ', and ');
-  return `${when || 'Only by hand'}${only ? `, only if ${only}` : ''}: ${a.actions.map((x, i) => (i ? lower(actionText(x, names)) : actionText(x, names))).join(', then ')}`;
+  const only = together(a.conditions, a.match, names);
+  return `${when || 'Only by hand'}${only ? `, only if ${only}` : ''}: ${actionsText(a.actions, names)}`;
+}
+
+function actionsText(actions: Action[], names: Names): string {
+  return actions
+    .map((x, i) => {
+      const text = i ? lower(actionText(x, names)) : actionText(x, names);
+      if (x.type === 'if')
+        return `${text}: [${actionsText(x.then, names) || 'nothing'}${x.else.length ? `; otherwise ${lower(actionsText(x.else, names))}` : ''}]`;
+      return x.type === 'repeat' ? `${text}: [${actionsText(x.actions, names)}]` : text;
+    })
+    .join(', then ');
 }

@@ -23,7 +23,8 @@ export interface DeviceRecord {
 }
 
 export type HouseEvent =
-  | { type: 'point'; device: Device; point: Point; before: Point | null }
+  /** `ours` when Homehub asked for it. */
+  | { type: 'point'; device: Device; point: Point; before: Point | null; ours?: boolean }
   | { type: 'doubt'; device: Device; before: Doubt | null }
   | { type: 'person'; person: Person; before: boolean | null }
   | { type: 'sun'; sun: 'up' | 'down' };
@@ -57,6 +58,11 @@ export class House {
     this.links[adapter] = { up: false, canAct: mode !== 'watch', aiMayAct: mode === 'all' };
   }
 
+  /** A connection that people turned off. Its devices stay, and their state is unknown. */
+  turnOff(adapter: string) {
+    this.links[adapter] = { up: false, canAct: false, aiMayAct: false, off: true, detail: 'Turned off' };
+  }
+
   /** Forgets a connection and its devices. Returns the ids of the devices. */
   removeLink(adapter: string): string[] {
     delete this.links[adapter];
@@ -80,7 +86,13 @@ export class House {
     switch (message.type) {
       case 'link': {
         const link = this.links[adapter];
-        if (link) this.links[adapter] = { ...link, up: message.up, detail: message.detail };
+        if (link)
+          this.links[adapter] = {
+            ...link,
+            up: message.up,
+            detail: message.detail,
+            facts: message.facts ?? link.facts,
+          };
         break;
       }
       case 'devices':
@@ -111,6 +123,7 @@ export class House {
         break;
       }
       case 'pairing':
+      case 'log':
         break;
       case 'surroundings': {
         const old = this.surroundings;
@@ -162,6 +175,8 @@ export class House {
     return {
       people: all.flatMap((s) => s.people),
       sun: all.find((s) => s.sun)?.sun ?? null,
+      sunrise: all.find((s) => s.sunrise)?.sunrise ?? null,
+      sunset: all.find((s) => s.sunset)?.sunset ?? null,
       weather: all.find((s) => s.weather)?.weather ?? null,
     };
   }

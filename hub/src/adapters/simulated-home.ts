@@ -10,6 +10,8 @@ import type {
   Value,
 } from '../types.ts';
 import type { Adapter } from './adapter.ts';
+import { simulatedRef, simulatedZigbee } from './simulated-zigbee.ts';
+import { zigbeeBridge } from './zigbee-bridge.ts';
 
 const DAY = 86_400_000;
 
@@ -139,10 +141,16 @@ export interface SimulatedHome extends Adapter {
 }
 
 /** A home to try control on, so nothing real is touched while Homehub learns to act. */
-export function simulatedHome(): SimulatedHome {
+export function simulatedHome({ control = true } = {}): SimulatedHome {
   let report: (message: AdapterMessage) => void = () => {};
   let timer: NodeJS.Timeout | undefined;
   const start = Date.now();
+  const bridge = zigbeeBridge({
+    ...(control && { send: (topic, message) => radio.send(topic, message) }),
+    log: (level, text) => report({ type: 'log', level, text }),
+    refOf: simulatedRef,
+  });
+  const radio = simulatedZigbee(bridge.hear);
   let pairTimers: NodeJS.Timeout[] = [];
   let joined: Pairing['found'] = [];
   const make = ([ref, name, room, points, silentForDays]: Spec): [string, DeviceReport] => [
@@ -173,6 +181,8 @@ export function simulatedHome(): SimulatedHome {
       { ref: 'sam', name: 'Sam', home: true },
     ],
     sun: 'up',
+    sunrise: new Date(new Date(start).setHours(24 + 7, 48, 0, 0)).toISOString(),
+    sunset: new Date(new Date(start).setHours(17, 12, 0, 0)).toISOString(),
     weather: { condition: 'partly cloudy', temperature: 9 },
   };
 
@@ -252,6 +262,7 @@ export function simulatedHome(): SimulatedHome {
 
   return {
     id: 'simulated-home',
+    zigbee: bridge,
     scenarios: Object.entries(plays).map(([id, { label }]) => ({ id, label })),
     play(id) {
       plays[id]?.run();
@@ -264,6 +275,7 @@ export function simulatedHome(): SimulatedHome {
       report({ type: 'present', refs: [...devices.keys()] });
       report({ type: 'surroundings', surroundings });
       report({ type: 'link', up: true });
+      radio.start();
       // Working devices check in, as real ones do. The silent ones stay silent.
       timer = setInterval(() => {
         const now = new Date().toISOString();
@@ -306,9 +318,20 @@ export function simulatedHome(): SimulatedHome {
         }, 3500),
       );
     },
+    /** As if some of its devices came through another system, like in a real home. */
+    async carries() {
+      return [
+        { domain: 'hue', title: 'Philips Hue', devices: 6 },
+        { domain: 'sonos', title: 'Sonos', devices: 2 },
+        { domain: 'wled', title: 'WLED', devices: 1 },
+      ];
+    },
+
     async stop() {
       for (const t of pairTimers) clearTimeout(t);
       clearInterval(timer);
+      radio.stop();
+      bridge.stop();
     },
   };
 }

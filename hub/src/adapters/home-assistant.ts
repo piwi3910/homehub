@@ -1,7 +1,8 @@
 import { numberOf } from '../history.ts';
-import type { AdapterMessage, Command, Pairing } from '../types.ts';
+import type { AdapterMessage, Command, LogLevel, Pairing } from '../types.ts';
 import type { Adapter } from './adapter.ts';
 import {
+  carriedBy,
   deviceEntities,
   type HaArea,
   type HaDevice,
@@ -15,6 +16,7 @@ import {
   toServices,
   toSurroundings,
 } from './home-assistant-map.ts';
+import { zigbeeBridge } from './zigbee-bridge.ts';
 import { afterEvent, type BridgeEvent } from './zigbee-map.ts';
 
 /**
@@ -28,6 +30,7 @@ const READ_ONLY = new Set([
   'config/device_registry/list',
   'config/entity_registry/list',
   'config/area_registry/list',
+  'manifest/list',
   'automation/config',
   'lovelace/dashboards/list',
   'lovelace/config',
@@ -119,6 +122,16 @@ export function homeAssistant(options: {
     });
   };
 
+  let sayLog = (_level: LogLevel, _text: string) => {};
+  const bridge = zigbeeBridge({
+    ...(options.control === true && {
+      send: (topic, message) =>
+        call('mqtt.publish', { topic: `${zigbeeTopic}/${topic}`, payload: JSON.stringify(message) }),
+    }),
+    log: (level, text) => sayLog(level, text),
+    refOf: (address) => registry.devices.find((d) => zigbeeAddress(d) === address)?.id ?? null,
+  });
+
   const zigbeeAddress = (device: HaDevice) =>
     device.identifiers
       .find(([source, id]) => source === 'mqtt' && id.startsWith('zigbee2mqtt_0x'))?.[1]
@@ -189,6 +202,7 @@ export function homeAssistant(options: {
     function onMqtt(event: unknown) {
       const { topic, payload, retain } = event as MqttMessage;
       const name = topic.slice(zigbeeTopic.length + 1);
+      bridge.hear(name, payload, retain);
       if (name === 'bridge/devices') {
         const list = JSON.parse(payload) as { friendly_name: string; ieee_address: string }[];
         addressOfTopic = new Map(list.map((d) => [d.friendly_name, d.ieee_address]));
@@ -220,6 +234,7 @@ export function homeAssistant(options: {
       if (event.data?.status === 'successful')
         setTimeout(() => loadEverything().catch((e) => console.warn(String(e))), 3000).unref();
     }
+    sayLog = (level, text) => report({ type: 'log', level, text });
     sayPairing = () => report({ type: 'pairing', pairing });
 
     async function begin() {
@@ -283,6 +298,7 @@ export function homeAssistant(options: {
   return {
     id: 'home-assistant',
     start: run,
+    zigbee: bridge,
     // Without control there is no way to send anything at all.
     ...(options.control === true && {
       async execute({ point, set }: Command) {
@@ -306,6 +322,12 @@ export function homeAssistant(options: {
           }, seconds * 1000);
       },
     }),
+
+    async carries() {
+      const manifests =
+        await ask<{ domain: string; name: string; integration_type?: string }[]>('manifest/list');
+      return carriedBy(registry, manifests);
+    },
 
     async automations() {
       const own = [...states.values()].filter((s) => s.entity_id.startsWith('automation.'));
@@ -363,6 +385,7 @@ export function homeAssistant(options: {
 
     async stop() {
       clearTimeout(pairTimer);
+      bridge.stop();
       stopped = true;
       socket?.close();
     },

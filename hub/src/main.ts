@@ -5,6 +5,7 @@ import { openBus } from './bus.ts';
 import { type Connection, Settings } from './config.ts';
 import { openHistory } from './history.ts';
 import { startHub } from './hub.ts';
+import { openJournal } from './journal.ts';
 import { serve } from './server.ts';
 import { openSetup } from './setup.ts';
 import { openVault } from './vault.ts';
@@ -40,12 +41,24 @@ const connections: Connection[] = real
 const bus = await openBus(env.NATS_URL ?? 'nats://127.0.0.1:4222', space);
 const vault = openVault(`${root}data/${space}.private.json`);
 const history = openHistory(`${root}data/${space}-history.db`);
+const journal = openJournal(`${root}data/${space}-journal.db`);
+// Everything Homehub warns about can be read in the app as well.
+for (const [level, say] of [
+  ['warn', console.warn],
+  ['error', console.error],
+] as const)
+  console[level] = (...parts: unknown[]) => {
+    say(...parts);
+    journal.log(level, 'homehub', parts.map((p) => (p instanceof Error ? p.message : String(p))).join(' '));
+  };
 const hub = await startHub({ bus, think: null, mindDetail: 'Starting', callLimit: 0 });
 const setup = await openSetup({
   bus,
   hub,
   vault,
   history,
+  journal,
+  backupDir: `${root}data/${space}-backups`,
   madeUp: !real,
   version: JSON.parse(readFileSync(`${root}package.json`, 'utf8')).version,
   aiTimeoutMs: Number(env.HOMEHUB_AI_TIMEOUT_SECONDS ?? 45) * 1000,

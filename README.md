@@ -2,12 +2,15 @@
 
 A home that runs itself. One AI sees the whole house, acts on what the sensors say, and asks before anything that matters. It works next to Home Assistant first, so devices can move over one at a time.
 
-Version 0.2.0. What it does today:
+Version 0.3.0. What it does today:
 
 - **Devices and rooms.** Every device with its controls, history and freshness. A sensor that has gone silent is shown as unknown, never as normal.
 - **Adding devices.** Zigbee devices pair from the app, through Zigbee2MQTT or through Home Assistant. Homehub also finds what announces itself on the network, and connects Shelly devices directly.
-- **Automations and scenes.** An editor, a log of every run with its reason, and drafts from one sentence. They are plain code and run without the AI.
-- **Dashboards.** Make your own from cards, let the AI draft one, or copy the ones you have in Home Assistant.
+- **Automations and scenes.** An editor with If, Otherwise, Repeat and Wait until, every step of every run, and drafts from one sentence. They are plain code and run without the AI.
+- **Services.** A catalog with Home Assistant, Zigbee2MQTT, MQTT devices, Shelly, WLED and Sonos. Homehub finds them on the network, tries them before you keep them, and shows what still comes through Home Assistant. Every connection has its own page, and can be turned off without losing its devices. Zigbee2MQTT gets all its settings, its devices with their links and options, groups, firmware updates, a network map, backup and its log.
+- **Health, logs and audit.** What needs someone and how to solve it, a searchable log, and a year of who or what changed something, with the old and the new value.
+- **Dashboards.** Drag and resize cards, pick them from live previews, let the AI draft one, or copy the ones you have in Home Assistant.
+- **The AI on every page.** It explains what you see, looks for causes, and prepares automations, dashboards, names and rooms for you to check.
 - **The AI.** It watches the house and acts inside limits that are plain code and not part of the prompt. You decide per device whether it may act, must ask, or never touches it.
 - **Settings.** Rooms, connections, accounts, house rules and a backup, all in the app.
 
@@ -29,6 +32,11 @@ npm run hub       # in another one
 Open http://localhost:4280 and make your account. You get a made-up home, with buttons that make something happen in it.
 
 To work on the app itself, also run `npm run app` and open the address it prints.
+
+## Adding a kind of service
+
+1. Describe it in `hub/src/services.ts`: its name, what it is for, the fields it asks for and how it announces itself. The catalog, the form, the search on the network and the checks follow from that.
+2. Write an adapter in `hub/src/adapters/` that reports devices, and add it to `hub/src/adapters/open.ts`. Leave out `execute` when control is off, so that watching cannot change anything.
 
 ## Settings
 

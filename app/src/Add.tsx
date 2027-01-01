@@ -1,9 +1,7 @@
-import { CircleCheck, CircleX, LoaderCircle, Radio, Router, ToggleLeft, Wifi } from 'lucide-react';
+import { CircleCheck, CircleX, LoaderCircle, Radio, ToggleLeft, Wifi } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { ConnectionType } from '../../hub/src/config.ts';
-import type { Device, Found } from '../../hub/src/types.ts';
-import { Alert, Badge, Button } from './azrty/ui.tsx';
-import { ConnectionForm } from './Connections.tsx';
+import type { Device } from '../../hub/src/types.ts';
+import { Alert, Button } from './azrty/ui.tsx';
 import { roomOptions } from './Device.tsx';
 import type { Ready } from './hub.ts';
 import { Field, Input, PageHead, Problem, Select, useTask } from './parts.tsx';
@@ -133,7 +131,7 @@ function PairZigbee({ hub }: { hub: Ready }) {
         <Alert title={`Homehub only watches ${watched[0]?.name}`}>
           Pairing opens the Zigbee network, which changes something in your home. Let people control this
           connection first, in{' '}
-          <a className="more" href="#/settings/connections">
+          <a className="more" href="#/settings/services">
             Settings
           </a>
           .
@@ -145,52 +143,7 @@ function PairZigbee({ hub }: { hub: Ready }) {
   );
 }
 
-function FindWifi({ hub, onConnect }: { hub: Ready; onConnect: (found: Found) => void }) {
-  const [found, setFound] = useState<Found[] | null>(null);
-  const task = useTask();
-  return (
-    <section className="az-card panel">
-      <h2 className="type-h2">
-        <Wifi size={17} aria-hidden /> On your network
-      </h2>
-      <p className="quiet">Homehub listens for devices that announce themselves. It sends them nothing.</p>
-      <Problem error={task.error} />
-      <Button
-        disabled={task.busy}
-        onClick={() => task.run(async () => setFound(await hub.ask<Found[]>({ type: 'look-around' })))}
-      >
-        {task.busy ? 'Listening…' : found ? 'Look again' : 'Look around'}
-      </Button>
-      {found && !found.length && (
-        <p className="quiet">I heard nothing. You can still connect by address below.</p>
-      )}
-      <ul className="found">
-        {found?.map((f) => (
-          <li key={`${f.what} ${f.address}`}>
-            <span className="found__head">
-              <strong>{f.name}</strong>
-              <small>
-                {f.what} · {f.address}
-              </small>
-              {f.connected ? (
-                <Badge tone="good">Connected</Badge>
-              ) : f.type ? (
-                <Button size="sm" variant="secondary" onClick={() => onConnect(f)}>
-                  Connect
-                </Button>
-              ) : (
-                <Badge>No support yet</Badge>
-              )}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 export function AddPage({ hub }: { hub: Ready }) {
-  const [form, setForm] = useState<{ type: ConnectionType; address: string; name: string } | null>(null);
   const [virtual, setVirtual] = useState('');
   const task = useTask();
   if (hub.setup.me.role !== 'owner') return <Alert title="Only an owner of the home can add devices" />;
@@ -199,35 +152,17 @@ export function AddPage({ hub }: { hub: Ready }) {
       <PageHead title="Add a device" text="Choose what kind it is. New devices show up here as they join." />
       <div className="adds">
         <PairZigbee hub={hub} />
-        <FindWifi
-          hub={hub}
-          onConnect={(f) => f.type && setForm({ type: f.type, address: f.address, name: f.name })}
-        />
         <section className="az-card panel">
           <h2 className="type-h2">
-            <Router size={17} aria-hidden /> By address
+            <Wifi size={17} aria-hidden /> Wi-Fi device, bridge or other service
           </h2>
-          <p className="quiet">For a system or a device that did not show up by itself.</p>
-          <div className="filters">
-            <Button
-              variant="secondary"
-              onClick={() => setForm({ type: 'shelly', address: '', name: 'Shelly' })}
-            >
-              Shelly
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setForm({ type: 'zigbee2mqtt', address: 'mqtt://', name: 'Zigbee2MQTT' })}
-            >
-              Zigbee2MQTT
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setForm({ type: 'home-assistant', address: 'http://', name: 'Home Assistant' })}
-            >
-              Home Assistant
-            </Button>
-          </div>
+          <p className="quiet">
+            Shelly, WLED, Sonos, anything over MQTT, and whole systems. Homehub can look for them on your
+            network.
+          </p>
+          <a className="az-btn az-btn--primary" href="#/add-service">
+            Choose a service
+          </a>
         </section>
         <section className="az-card panel">
           <h2 className="type-h2">
@@ -257,7 +192,6 @@ export function AddPage({ hub }: { hub: Ready }) {
           </form>
         </section>
       </div>
-      {form && <ConnectionForm hub={hub} start={form} onClose={() => setForm(null)} />}
     </>
   );
 }

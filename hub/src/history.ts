@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Point, Sample } from './types.ts';
@@ -81,6 +81,7 @@ export function openHistory(file: string) {
     forgetOld(now = Date.now()) {
       db.prepare('DELETE FROM samples WHERE at < ?').run(now - HISTORY_DAYS * DAY);
     },
+    size: () => (file === ':memory:' ? 0 : statSync(file).size),
     close() {
       open = false;
       db.close();

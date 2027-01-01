@@ -1,6 +1,7 @@
 import mqtt from 'mqtt';
 import type { AdapterMessage, Command, DeviceReport, Pairing, Point } from '../types.ts';
 import type { Adapter } from './adapter.ts';
+import { NOT_A_STATE, zigbeeBridge } from './zigbee-bridge.ts';
 import { afterEvent, type BridgeEvent, wiresOf, type ZigbeeDevice } from './zigbee-map.ts';
 
 /** Zigbee without Home Assistant in between: Homehub talks to Zigbee2MQTT over MQTT. */
@@ -61,6 +62,7 @@ export function zigbee2mqtt(options: {
     const name = topic.slice(base.length + 1);
     const text = payload.toString();
     const now = new Date().toISOString();
+    bridge.hear(name, text, retained);
     if (name === 'bridge/devices') {
       const list = (JSON.parse(text) as ZigbeeDevice[]).filter(
         (d) => d.type !== 'Coordinator' && !d.disabled,
@@ -76,7 +78,7 @@ export function zigbee2mqtt(options: {
       if (!pairing.until) return;
       pairing = { ...pairing, found: afterEvent(pairing.found, JSON.parse(text) as BridgeEvent) };
       report({ type: 'pairing', pairing });
-    } else if (!name.includes('/')) {
+    } else if (!name.startsWith('bridge/') && !NOT_A_STATE.test(name) && text.startsWith('{')) {
       const message: unknown = JSON.parse(text);
       if (typeof message !== 'object' || message === null) return;
       const before = states.get(name);
@@ -95,8 +97,14 @@ export function zigbee2mqtt(options: {
     return client.publishAsync(`${base}/${topic}`, JSON.stringify(message), { qos: 1 });
   };
 
+  const bridge = zigbeeBridge({
+    ...(options.control === true && { send: async (topic, message) => publish(topic, message) }),
+    log: (level, text) => report({ type: 'log', level, text }),
+  });
+
   return {
     id: options.id,
+    zigbee: bridge,
 
     async start(send) {
       report = send;
@@ -144,6 +152,7 @@ export function zigbee2mqtt(options: {
 
     async stop() {
       clearTimeout(pairTimer);
+      bridge.stop();
       report = () => {};
       await client?.endAsync(true);
     },

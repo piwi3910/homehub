@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { met, passes, starts } from '../src/automations.ts';
 import type { Condition, Trigger } from '../src/config.ts';
+import { nextTime, truth } from '../src/logic.ts';
 import { automationText } from '../src/sentences.ts';
 import type { Device, HouseState, Kind, Point, Value } from '../src/types.ts';
 
@@ -82,7 +83,7 @@ describe('conditions', () => {
   it('treat unknown as not met, both ways', () => {
     const unknown = point('contact', {}, { known: false });
     expect(passes(unknown, { key: 'active', is: false })).toBe(false);
-    const closed: Condition = { type: 'state', target, test: { key: 'active', is: false } };
+    const closed: Condition = { type: 'state', target, test: { key: 'active', is: false }, forMinutes: 0 };
     const silent = device(point('contact', { active: false }), { doubt: 'silent' });
     expect(met(closed, home([silent]), new Date())).toBe(false);
   });
@@ -103,11 +104,35 @@ describe('conditions', () => {
   });
 });
 
+it('never turns unknown into true by asking for the opposite', () => {
+  const closed: Condition = { type: 'state', target, test: { key: 'active', is: false }, forMinutes: 0 };
+  const not: Condition = { type: 'group', match: 'none', conditions: [closed] };
+  const at = (d: Device) => truth(not, home([d]), new Date());
+  expect(at(device(point('contact', { active: true })))).toBe(true);
+  expect(at(device(point('contact', { active: false })))).toBe(false);
+  expect(at(device(point('contact', { active: true }), { doubt: 'silent' }))).toBeNull();
+});
+
+it('knows when the clock starts something next', () => {
+  const at = (h: number, m = 0, day = 10) => new Date(2026, 0, day, h, m).getTime();
+  const house = { ...home([]), sunset: new Date(at(17)).toISOString() };
+  const late: Trigger = { type: 'sun', is: 'down', offset: 60 };
+  expect(nextTime(late, house, at(12))).toBe(at(18));
+  // The source already tells tomorrow's sunset, while today's is not an hour ago.
+  const next = { ...house, sunset: new Date(at(17, 0, 11)).toISOString() };
+  expect(nextTime(late, next, at(17, 30))).toBe(at(18));
+  expect(nextTime({ type: 'every', minutes: 30 }, house, at(12, 10))).toBe(at(12, 30));
+  expect(nextTime({ type: 'time', at: '06:00', days: [1] }, house, at(12))).toBe(at(6, 0, 12));
+  expect(nextTime(late, home([]), at(12))).toBeNull();
+});
+
 it('reads as a sentence', () => {
   const text = automationText(
     {
       id: 'a',
       name: 'A',
+      note: '',
+      group: '',
       on: true,
       triggers: [{ type: 'state', target, test: { key: 'active', is: true }, forMinutes: 10 }],
       match: 'all',

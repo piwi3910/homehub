@@ -233,6 +233,25 @@ export function deviceEntities({ devices, entities }: Registry): Map<string, HaE
   return result;
 }
 
+/** Which integrations bring devices, and how many. Helpers and calculations are not services. */
+export function carriedBy(
+  { devices, entities }: Registry,
+  manifests: { domain: string; name: string; integration_type?: string }[],
+) {
+  const real = new Set(devices.filter((d) => !d.disabled_by && d.entry_type !== 'service').map((d) => d.id));
+  const found = new Map<string, Set<string>>();
+  for (const e of entities)
+    if (e.platform && e.device_id && real.has(e.device_id) && !e.disabled_by)
+      found.set(e.platform, (found.get(e.platform) ?? new Set()).add(e.device_id));
+  return [...found]
+    .flatMap(([domain, own]) => {
+      const about = manifests.find((m) => m.domain === domain);
+      if (!about || !['hub', 'device', undefined].includes(about.integration_type)) return [];
+      return [{ domain, title: about.name, devices: own.size }];
+    })
+    .sort((a, b) => b.devices - a.devices || a.title.localeCompare(b.title));
+}
+
 const LOOSE = /^(input_boolean|binary_sensor|sensor|light|switch|climate|cover|media_player|lock|fan)\./;
 /** Entities without a device: helpers, groups and calculated sensors. Dashboards and automations use them. */
 export const isLoose = (s: HaState, { entities }: Registry, owned: Map<string, string>) => {
@@ -290,6 +309,7 @@ export function toSurroundings(states: Map<string, HaState>): Surroundings {
   const all = [...states.values()];
   const weather = all.find((s) => s.entity_id.startsWith('weather.') && s.state !== 'unknown');
   const sun = states.get('sun.sun')?.state;
+  const next = states.get('sun.sun')?.attributes ?? {};
   return {
     people: all
       .filter((s) => s.entity_id.startsWith('person.'))
@@ -299,6 +319,8 @@ export function toSurroundings(states: Map<string, HaState>): Surroundings {
         home: s.state === 'unknown' || s.state === 'unavailable' ? null : s.state === 'home',
       })),
     sun: sun === 'above_horizon' ? 'up' : sun === 'below_horizon' ? 'down' : null,
+    sunrise: text(next.next_rising) ?? null,
+    sunset: text(next.next_setting) ?? null,
     weather: weather
       ? { condition: weather.state, temperature: num(weather.attributes.temperature) ?? null }
       : null,

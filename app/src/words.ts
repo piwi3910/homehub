@@ -198,3 +198,6 @@ export const STATUS: Record<
   undone: { label: 'Undone', tone: 'neutral' },
   ended: { label: 'Ended', tone: 'neutral' },
 };
+
+/** Such as “1 device” or “3 devices”. */
+export const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;

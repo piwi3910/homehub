@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ZigbeeAction } from './adapters/zigbee-bridge.ts';
 import {
   AiSettings,
   Automation,
@@ -15,6 +16,20 @@ import {
 const id = z.string().min(1).max(80);
 const t = <K extends string, S extends z.ZodRawShape>(type: K, shape: S) =>
   z.strictObject({ type: z.literal(type), ...shape });
+const device = {
+  id,
+  name: z.string().trim().max(80).optional(),
+  room: z.string().nullable().optional(),
+  hidden: z.boolean().optional(),
+};
+const About = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('page'), page: z.string().max(80) }),
+  z.strictObject({ kind: z.literal('health') }),
+  z.strictObject({ kind: z.literal('log'), text: z.string().max(2000) }),
+  z.strictObject({ kind: z.enum(['device', 'automation', 'run', 'service']), id }),
+]);
+const words = z.string().trim().max(200).optional();
+const limit = z.number().int().min(1).max(500);
 const password = z.string().min(1).max(200);
 
 /** What everyone with an account may do. */
@@ -29,6 +44,22 @@ const MemberRequests = [
   t('run-automation', { id }),
   t('history', { targets: z.array(Target).min(1).max(12), from: z.number(), to: z.number() }),
   t('read-notices', {}),
+  t('consult', {
+    text: z.string().trim().min(1).max(1000),
+    about: About,
+    before: z.array(z.strictObject({ from: z.enum(['you', 'ai']), text: z.string().max(4000) })).max(20),
+  }),
+  t('audit', {
+    kinds: z
+      .array(z.enum(['person', 'ai', 'rule', 'automation', 'event', 'setup', 'service', 'access']))
+      .optional(),
+    who: words,
+    item: words,
+    text: words,
+    from: z.number().optional(),
+    before: z.number().optional(),
+    limit,
+  }),
   t('my-password', { old: password, new: password }),
 ] as const;
 
@@ -40,12 +71,8 @@ const OwnerRequests = [
     room: z.strictObject({ name: z.string().trim().min(1).max(80), icon: z.string() }),
   }),
   t('remove-room', { name: z.string() }),
-  t('save-device', {
-    id,
-    name: z.string().trim().max(80).optional(),
-    room: z.string().nullable().optional(),
-    hidden: z.boolean().optional(),
-  }),
+  t('save-device', device),
+  t('save-devices', { devices: z.array(z.strictObject(device)).min(1).max(500) }),
   t('save-point', {
     target: Target,
     name: z.string().trim().max(80).optional(),
@@ -69,6 +96,11 @@ const OwnerRequests = [
     /** Without an id it is a new connection. Without a secret the old one stays. */
     connection: Connection.partial({ id: true }),
   }),
+  /** Tries a service out without keeping it, and without a way to change anything. */
+  t('test-connection', { connection: Connection.partial({ id: true }) }),
+  t('turn-connection', { id, on: z.boolean() }),
+  t('reconnect', { id }),
+  t('carried-services', {}),
   t('remove-connection', { id }),
   t('look-around', {}),
   t('pair', { connection: id, seconds: z.number().int().min(0).max(254) }),
@@ -79,6 +111,21 @@ const OwnerRequests = [
   t('add-account', { name: z.string().trim().min(1).max(80), password, role: Role }),
   t('remove-account', { id }),
   t('reset-password', { id, password }),
+  t('logs', {
+    level: z.enum(['debug', 'info', 'warn', 'error']).optional(),
+    source: words,
+    text: words,
+    before: z.number().optional(),
+    limit,
+  }),
+  t('thoughts', { before: z.number().optional(), limit: z.number().int().min(1).max(100) }),
+  t('hide-issue', { id: z.string().max(4000), hidden: z.boolean() }),
+  t('zigbee', { connection: id }),
+  t('zigbee-settings', { connection: id }),
+  t('zigbee-do', { connection: id, action: ZigbeeAction }),
+  t('backups', {}),
+  t('make-backup', {}),
+  t('read-backup', { file: z.string().regex(/^homehub-[\d-]+\.json$/) }),
   t('backup', {}),
   t('restore', { backup: z.unknown() }),
 ] as const;

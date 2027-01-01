@@ -137,7 +137,9 @@ export function Modal({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const label = useId();
-  useEffect(() => dialog.current?.showModal(), []);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -414,12 +416,15 @@ export function TargetSelect({
   value,
   onChange,
   label = 'Device',
+  empty = 'Choose a device',
 }: {
   house: HouseState;
   fits: (point: Point, device: Device) => boolean;
   value: Target | null;
   onChange: (choice: Choice) => void;
   label?: string;
+  /** What it says while nothing is chosen. */
+  empty?: string;
 }) {
   const byRoom = choices(house, fits);
   const all = [...byRoom.values()].flat();
@@ -435,9 +440,7 @@ export function TargetSelect({
           if (found) onChange(found);
         }}
       >
-        {!known && (
-          <option value={keyOf(value)}>{value ? 'A device that is gone' : 'Choose a device'}</option>
-        )}
+        {!known && <option value={keyOf(value)}>{value ? 'A device that is gone' : empty}</option>}
         {[...byRoom].map(([room, inside]) => (
           <optgroup key={room} label={room}>
             {inside.map((c) => (
